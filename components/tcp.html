@@ -1,0 +1,338 @@
+<script total>
+
+	exports.id = 'tcp';
+	exports.name = 'TCP';
+	exports.group = 'Network';
+	exports.version = '1';
+	exports.icon = 'ti ti-network';
+	exports.author = 'Total.js';
+	exports.config = { mode: 'client', host: '127.0.0.1', port: 9000, delimiter: '\\n', encoding: 'utf8', json: false, reconnect: 5, maxclients: 100 };
+	exports.inputs = [{ id: 'input', name: 'Send' }];
+	exports.outputs = [{ id: 'output', name: 'Data' }, { id: 'status', name: 'Status' }];
+
+	const MAXBUFFER = 1024 * 1024;
+
+	// "\n", "\r\n", "" (no delimiter, every chunk is a message)
+	var parsedelimiter = exports.parsedelimiter = function(value) {
+		return (value || '').replace(/\\r/g, '\r').replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\0/g, '\0');
+	};
+
+	exports.make = function(instance, config) {
+
+		const Net = require('net');
+
+		var socket = null;
+		var server = null;
+		var clients = new Map();
+		var timer = null;
+		var closed = false;
+		var counter = 0;
+		var status = { online: false, clients: 0, received: 0, sent: 0, error: '' };
+		var cfg = {};
+		var delimiter = '';
+
+		var refresh = function() {
+			status.clients = clients.size;
+			instance.status(status, 500);
+		};
+
+		var decode = function(buffer) {
+			if (cfg.encoding === 'buffer')
+				return buffer;
+			var text = buffer.toString(cfg.encoding === 'hex' || cfg.encoding === 'base64' || cfg.encoding === 'latin1' ? cfg.encoding : 'utf8');
+			if (cfg.json) {
+				try {
+					return JSON.parse(text);
+				} catch (e) {
+					return text;
+				}
+			}
+			return text;
+		};
+
+		var encode = function(data) {
+			if (data instanceof Buffer)
+				return delimiter ? Buffer.concat([data, Buffer.from(delimiter)]) : data;
+			var text = typeof(data) === 'object' ? JSON.stringify(data) : (data + '');
+			return Buffer.from(text + delimiter, cfg.encoding === 'latin1' ? 'latin1' : 'utf8');
+		};
+
+		// Reads messages from a stream: split by the delimiter or every chunk as it comes
+		var reader = function(onmessage) {
+			var pending = Buffer.alloc(0);
+			var sep = delimiter ? Buffer.from(delimiter) : null;
+			return function(chunk) {
+				if (!sep) {
+					onmessage(chunk);
+					return true;
+				}
+				pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+				var index;
+				while ((index = pending.indexOf(sep)) !== -1) {
+					let item = pending.subarray(0, index);
+					pending = pending.subarray(index + sep.length);
+					onmessage(item);
+				}
+				// A peer which never sends the delimiter can't fill the memory
+				if (pending.length > MAXBUFFER) {
+					pending = Buffer.alloc(0);
+					return false;
+				}
+				return true;
+			};
+		};
+
+		var stop = function() {
+			clearTimeout(timer);
+			timer = null;
+			if (socket) {
+				socket.removeAllListeners();
+				socket.on('error', NOOP);
+				socket.destroy();
+				socket = null;
+			}
+			if (server) {
+				for (let [, client] of clients)
+					client.destroy();
+				server.close();
+				server = null;
+			}
+			clients.clear();
+			status.online = false;
+		};
+
+		var connect = function() {
+
+			timer = null;
+
+			if (closed)
+				return;
+
+			var current = socket = Net.connect({ host: cfg.host, port: +cfg.port });
+			var read = reader(function(item) {
+				status.received++;
+				refresh();
+				instance.send('output', decode(item));
+			});
+
+			current.setNoDelay(true);
+			current.setKeepAlive(true, 30000);
+
+			current.on('connect', function() {
+				status.online = true;
+				status.error = '';
+				refresh();
+				instance.send('status', { online: true, host: cfg.host, port: +cfg.port });
+			});
+
+			current.on('data', function(chunk) {
+				if (!read(chunk)) {
+					status.error = 'A message without the delimiter is too large';
+					current.destroy();
+				}
+			});
+
+			current.on('error', function(err) {
+				status.error = err.message || err.code;
+				refresh();
+			});
+
+			current.on('close', function() {
+				if (socket !== current)
+					return;
+				var was = status.online;
+				status.online = false;
+				socket = null;
+				refresh();
+				was && instance.send('status', { online: false, host: cfg.host, port: +cfg.port });
+				if (!closed && +cfg.reconnect > 0)
+					timer = setTimeout(connect, +cfg.reconnect * 1000);
+			});
+		};
+
+		var listen = function() {
+
+			server = Net.createServer(function(client) {
+
+				if (clients.size >= (+cfg.maxclients || 100)) {
+					client.destroy();
+					return;
+				}
+
+				var id = (++counter) + '';
+				var info = { client: id, address: client.remoteAddress, port: client.remotePort };
+				var read = reader(function(item) {
+					status.received++;
+					refresh();
+					instance.send('output', { client: id, address: info.address, data: decode(item) });
+				});
+
+				clients.set(id, client);
+				client.setNoDelay(true);
+				refresh();
+				instance.send('status', { online: true, client: id, address: info.address, port: info.port });
+
+				client.on('data', function(chunk) {
+					if (!read(chunk))
+						client.destroy();
+				});
+
+				client.on('error', NOOP);
+				client.on('close', function() {
+					if (clients.delete(id)) {
+						refresh();
+						instance.send('status', { online: false, client: id, address: info.address, port: info.port });
+					}
+				});
+			});
+
+			server.on('error', function(err) {
+				status.online = false;
+				status.error = err.message || err.code;
+				refresh();
+			});
+
+			server.listen(+cfg.port, cfg.host || '127.0.0.1', function() {
+				status.online = true;
+				status.error = '';
+				refresh();
+			});
+		};
+
+		instance.configure = function() {
+			stop();
+			cfg = instance.replace(config);
+			delimiter = parsedelimiter(cfg.delimiter);
+			if (!(+cfg.port > 0 && +cfg.port < 65536)) {
+				status.error = 'Invalid port';
+				refresh();
+				return;
+			}
+			if (cfg.mode === 'server')
+				listen();
+			else
+				connect();
+			refresh();
+		};
+
+		instance.message = function($) {
+
+			var data = $.data;
+			var count = 0;
+
+			if (cfg.mode === 'server') {
+				// { client: '1', data: ... } answers one client, other data goes to all clients
+				let target = data && typeof(data) === 'object' && !(data instanceof Buffer) && data.client != null ? clients.get(data.client + '') : null;
+				let payload = encode(target ? data.data : data);
+				if (target) {
+					target.write(payload);
+					count = 1;
+				} else if (!(data && typeof(data) === 'object' && data.client != null)) {
+					for (let [, client] of clients) {
+						client.write(payload);
+						count++;
+					}
+				}
+			} else if (socket && status.online) {
+				socket.write(encode(data));
+				count = 1;
+			}
+
+			if (count) {
+				status.sent += count;
+				refresh();
+			} else {
+				status.error = 'Not connected, the message was dropped';
+				refresh();
+			}
+
+			$.destroy();
+		};
+
+		instance.close = function() {
+			closed = true;
+			stop();
+		};
+
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component sends and receives data over TCP, e.g. devices, printers, PLC gateways, scales, old systems.
+
+### Client
+
+Connects to __Host__:__Port__ and reconnects after __Reconnect__ seconds.
+
+- __Input__: data to send (a string, an object as JSON, or a Buffer)
+- __Data output__: every message received
+
+### Server
+
+Listens on __Host__:__Port__ (`0.0.0.0` for all networks).
+
+- __Data output__: `{ client: String, address: String, data: ... }`
+- __Input__: `{ client: '1', data: ... }` answers one client, other data goes to all clients
+- __Status output__ tells when clients connect and disconnect
+
+### Messages
+
+__Delimiter__ splits the stream into messages and is added to every sent message (default `\n`, also `\r\n`, `\0`). Empty = every received chunk is a message (TCP can split or join chunks, so use a delimiter whenever you can).
+
+__Encoding__: `utf8`, `latin1`, `hex`, `base64` or `buffer`. __Parse JSON__ turns received JSON into objects.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.mode" config="type:select;required:1;dirsource:client|Client,server|Server">Mode</ui-component>
+			</div>
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.host" config="required:1;monospace:1">Host</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.port" config="type:number;format:;required:1">Port</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.delimiter" config="monospace:1">Delimiter</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.encoding" config="type:select;required:1;dirsource:utf8|UTF-8,latin1|Latin 1,hex|Hex,base64|Base64,buffer|Buffer">Encoding</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.reconnect" config="type:number;format:;ricon:!s">Reconnect</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.maxclients" config="type:number;format:">Max. clients</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.json" config="type:checkbox">Parse JSON</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div>{{ if value.online }}<span class="green">ONLINE</span>{{ else }}<span class="red">OFFLINE</span>{{ fi }}</div>
+				{{ if value.clients }}<div><b>{{ value.clients | format(0) }}</b>Clients</div>{{ fi }}
+				<div><b>{{ value.received | format(0) }}</b>Received</div>
+				<div><b>{{ value.sent | format(0) }}</b>Sent</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

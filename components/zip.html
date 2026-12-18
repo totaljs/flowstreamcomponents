@@ -1,0 +1,529 @@
+<script total>
+
+	exports.id = 'zip';
+	exports.name = 'ZIP';
+	exports.group = 'Files';
+	exports.version = '1';
+	exports.icon = 'ti ti-compress';
+	exports.author = 'Total.js';
+	exports.config = { operation: 'zip', output: 'buffer', root: '', filename: '', maxsize: 100, maxfiles: 1000 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+
+	const Zlib = require('zlib');
+
+	var CRCTABLE = (function() {
+		var table = new Int32Array(256);
+		for (let i = 0; i < 256; i++) {
+			let c = i;
+			for (let k = 0; k < 8; k++)
+				c = c & 1 ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+			table[i] = c;
+		}
+		return table;
+	})();
+
+	var crc32 = function(buffer) {
+		var crc = -1;
+		for (let i = 0; i < buffer.length; i++)
+			crc = CRCTABLE[(crc ^ buffer[i]) & 0xFF] ^ (crc >>> 8);
+		return (crc ^ -1) >>> 0;
+	};
+
+	var dostime = function(date) {
+		var time = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
+		var day = ((Math.max(date.getFullYear(), 1980) - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+		return { time: time, date: day };
+	};
+
+	// A safe name inside the archive: no absolute paths, no "..", "/" as separator
+	var cleanname = exports.cleanname = function(name) {
+		var parts = [];
+		for (let part of (name + '').replace(/\\/g, '/').split('/')) {
+			if (!part || part === '.')
+				continue;
+			if (part === '..')
+				return null;
+			parts.push(part);
+		}
+		var output = parts.join('/');
+		return output && !(/^[a-zA-Z]:/).test(output) && !(/[\x00-\x1f]/).test(output) ? output : null;
+	};
+
+	// [{ name, data: Buffer }] → ZIP
+	var zip = exports.zip = function(files) {
+
+		var parts = [];
+		var central = [];
+		var offset = 0;
+		var stamp = dostime(new Date());
+
+		for (let file of files) {
+
+			let name = Buffer.from(file.name, 'utf8');
+			let data = file.data;
+			let deflated = Zlib.deflateRawSync(data, { level: 6 });
+			let stored = deflated.length >= data.length;
+			let compressed = stored ? data : deflated;
+			let method = stored ? 0 : 8;
+			let crc = crc32(data);
+
+			if (offset > 0xFFFFFFFF - compressed.length - 1024)
+				throw new Error('The archive is larger than 4 GB');
+
+			let header = Buffer.alloc(30);
+			header.writeUInt32LE(0x04034b50, 0);
+			header.writeUInt16LE(20, 4);
+			header.writeUInt16LE(0x0800, 6);
+			header.writeUInt16LE(method, 8);
+			header.writeUInt16LE(stamp.time, 10);
+			header.writeUInt16LE(stamp.date, 12);
+			header.writeUInt32LE(crc, 14);
+			header.writeUInt32LE(compressed.length, 18);
+			header.writeUInt32LE(data.length, 22);
+			header.writeUInt16LE(name.length, 26);
+
+			let entry = Buffer.alloc(46);
+			entry.writeUInt32LE(0x02014b50, 0);
+			entry.writeUInt16LE(0x0314, 4); // made by Unix, version 2.0
+			entry.writeUInt16LE(20, 6);
+			entry.writeUInt16LE(0x0800, 8);
+			entry.writeUInt16LE(method, 10);
+			entry.writeUInt16LE(stamp.time, 12);
+			entry.writeUInt16LE(stamp.date, 14);
+			entry.writeUInt32LE(crc, 16);
+			entry.writeUInt32LE(compressed.length, 20);
+			entry.writeUInt32LE(data.length, 24);
+			entry.writeUInt16LE(name.length, 28);
+			entry.writeUInt32LE((0o100644 << 16) >>> 0, 38); // a regular file, rw-r--r--
+			entry.writeUInt32LE(offset, 42);
+
+			parts.push(header, name, compressed);
+			central.push(entry, name);
+			offset += header.length + name.length + compressed.length;
+		}
+
+		var directory = Buffer.concat(central);
+		var end = Buffer.alloc(22);
+		end.writeUInt32LE(0x06054b50, 0);
+		end.writeUInt16LE(files.length, 8);
+		end.writeUInt16LE(files.length, 10);
+		end.writeUInt32LE(directory.length, 12);
+		end.writeUInt32LE(offset, 16);
+
+		return Buffer.concat(parts.concat([directory, end]));
+	};
+
+	// ZIP → [{ name, data: Buffer, size }], the limits stop ZIP bombs
+	var unzip = exports.unzip = function(buffer, maxsize, maxfiles) {
+
+		var end = -1;
+		for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 65557); i--) {
+			if (buffer.readUInt32LE(i) === 0x06054b50) {
+				end = i;
+				break;
+			}
+		}
+
+		if (end === -1)
+			throw new Error('Not a ZIP archive');
+
+		var count = buffer.readUInt16LE(end + 10);
+		var position = buffer.readUInt32LE(end + 16);
+		var files = [];
+		var total = 0;
+
+		if (count === 0xFFFF || position === 0xFFFFFFFF)
+			throw new Error('ZIP64 archives are not supported');
+
+		if (count > maxfiles)
+			throw new Error('Too many files in the archive');
+
+		for (let i = 0; i < count; i++) {
+
+			if (position + 46 > buffer.length || buffer.readUInt32LE(position) !== 0x02014b50)
+				throw new Error('Damaged ZIP archive');
+
+			let flags = buffer.readUInt16LE(position + 8);
+			let method = buffer.readUInt16LE(position + 10);
+			let crc = buffer.readUInt32LE(position + 16);
+			let csize = buffer.readUInt32LE(position + 20);
+			let usize = buffer.readUInt32LE(position + 24);
+			let namelength = buffer.readUInt16LE(position + 28);
+			let extralength = buffer.readUInt16LE(position + 30);
+			let commentlength = buffer.readUInt16LE(position + 32);
+			let attributes = buffer.readUInt32LE(position + 38);
+			let local = buffer.readUInt32LE(position + 42);
+			let rawname = buffer.subarray(position + 46, position + 46 + namelength);
+			let name = rawname.toString(flags & 0x0800 ? 'utf8' : 'latin1');
+
+			position += 46 + namelength + extralength + commentlength;
+
+			// Directories and symbolic links are skipped
+			if (name.endsWith('/') || ((attributes >>> 16) & 0o170000) === 0o120000)
+				continue;
+
+			if (flags & 0x01)
+				throw new Error('Encrypted archives are not supported');
+
+			let clean = cleanname(name);
+			if (!clean)
+				throw new Error('Unsafe file name in the archive: ' + name.substring(0, 100));
+
+			if (local + 30 > buffer.length || buffer.readUInt32LE(local) !== 0x04034b50)
+				throw new Error('Damaged ZIP archive');
+
+			let start = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
+			let compressed = buffer.subarray(start, start + csize);
+
+			if (compressed.length !== csize)
+				throw new Error('Damaged ZIP archive');
+
+			total += usize;
+			if (total > maxsize)
+				throw new Error('The unpacked files are larger than the limit');
+
+			let data;
+			if (method === 0)
+				data = compressed;
+			else if (method === 8)
+				data = Zlib.inflateRawSync(compressed, { maxOutputLength: usize + 1 });
+			else
+				throw new Error('Unsupported compression method: ' + method);
+
+			if (data.length !== usize || crc32(data) !== crc)
+				throw new Error('Damaged file in the archive: ' + clean);
+
+			files.push({ name: clean, data: data, size: data.length });
+		}
+
+		return files;
+	};
+
+	exports.make = function(instance, config) {
+
+		const Fs = require('fs');
+		const Path = require('path');
+
+		var status = { done: 0, errors: 0, error: '' };
+
+		var inroot = function(root, filename) {
+			if (!root || !filename || typeof(filename) !== 'string')
+				return null;
+			var base = Path.resolve(root);
+			var target = Path.resolve(base, filename);
+			return target !== base && target.startsWith(base + Path.sep) ? target : null;
+		};
+
+		var tobuffer = function(value) {
+			if (value instanceof Buffer)
+				return value;
+			if (value && typeof(value) === 'object' && value.type === 'Buffer' && value.data instanceof Array)
+				return Buffer.from(value.data);
+			if (typeof(value) === 'string')
+				return Buffer.from(value, 'utf8');
+			return value == null ? null : Buffer.from(JSON.stringify(value), 'utf8');
+		};
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+			var opt = data && typeof(data) === 'object' && !(data instanceof Buffer) && !(data instanceof Array) ? data : {};
+			var operation = opt.operation || cfg.operation;
+			var maxsize = (+cfg.maxsize || 100) * 1024 * 1024;
+			var maxfiles = +cfg.maxfiles || 1000;
+
+			var fail = function(error) {
+				status.errors++;
+				status.error = error;
+				instance.status(status, 500);
+				$.send('error', { error: error });
+			};
+
+			var readinput = function() {
+				// A Buffer, base64 in "base64", "data" or { filename } inside the root
+				if (data instanceof Buffer)
+					return data;
+				if (opt.data instanceof Buffer)
+					return opt.data;
+				if (typeof(opt.base64) === 'string')
+					return Buffer.from(opt.base64, 'base64');
+				if (typeof(data) === 'string')
+					return Buffer.from(data, 'base64');
+				if (opt.filename) {
+					let filename = inroot(cfg.root, opt.filename);
+					if (!filename)
+						throw new Error('The file is outside the root directory');
+					if (Fs.statSync(filename).size > maxsize)
+						throw new Error('The file is larger than the limit');
+					return Fs.readFileSync(filename);
+				}
+				return null;
+			};
+
+			var send = function(buffer, extension, extra) {
+
+				var response = Object.assign({}, extra);
+
+				switch (cfg.output) {
+					case 'base64':
+						response.base64 = buffer.toString('base64');
+						break;
+					case 'file':
+						let name = opt.target || cfg.filename || ('archive_' + Date.now() + extension);
+						let target = inroot(cfg.root, name);
+						if (!target) {
+							fail('The target is outside the root directory');
+							return;
+						}
+						Fs.mkdirSync(Path.dirname(target), { recursive: true });
+						Fs.writeFileSync(target, buffer);
+						response.filename = Path.relative(Path.resolve(cfg.root), target);
+						break;
+					default:
+						response.data = buffer;
+						break;
+				}
+
+				response.size = buffer.length;
+				status.done++;
+				status.error = '';
+				instance.status(status, 500);
+				$.send('output', response);
+			};
+
+			try {
+
+				switch (operation) {
+
+					case 'zip':
+
+						// [{ name, data }] or { files: [{ name, data }] }; "filename" instead of "data" reads a file inside the root
+						let items = data instanceof Array ? data : opt.files instanceof Array ? opt.files : null;
+						if (!items || !items.length) {
+							fail('No files');
+							return;
+						}
+
+						if (items.length > maxfiles) {
+							fail('Too many files');
+							return;
+						}
+
+						let files = [];
+						let names = {};
+						let total = 0;
+
+						for (let item of items) {
+							let name = cleanname(item && (item.name || item.filename) || '');
+							if (!name) {
+								fail('Invalid file name');
+								return;
+							}
+
+							let buffer;
+							if (item.data !== undefined)
+								buffer = tobuffer(item.data);
+							else if (item.filename) {
+								let filename = inroot(cfg.root, item.filename);
+								if (!filename) {
+									fail('The file is outside the root directory');
+									return;
+								}
+								buffer = Fs.readFileSync(filename);
+							}
+
+							if (!buffer) {
+								fail('No data for ' + name);
+								return;
+							}
+
+							total += buffer.length;
+							if (total > maxsize) {
+								fail('The files are larger than the limit');
+								return;
+							}
+
+							// The same name twice gets a number: report.pdf, report (2).pdf
+							let unique = name;
+							let index = 1;
+							while (names[unique.toLowerCase()])
+								unique = name.replace(/(\.[^./]+)?$/, ' (' + (++index) + ')$1');
+							names[unique.toLowerCase()] = true;
+							files.push({ name: unique, data: buffer });
+						}
+
+						send(zip(files), '.zip', { files: files.length });
+						return;
+
+					case 'unzip':
+
+						let archive = readinput();
+						if (!archive) {
+							fail('No archive');
+							return;
+						}
+
+						let list = unzip(archive, maxsize, maxfiles);
+
+						if (cfg.output === 'file') {
+							// Every file is written inside the root directory, in the folder "target"
+							let folder = opt.target || cfg.filename || '';
+							let output = [];
+							for (let file of list) {
+								let target = inroot(cfg.root, Path.join(folder, file.name));
+								if (!target) {
+									fail('The target is outside the root directory');
+									return;
+								}
+								Fs.mkdirSync(Path.dirname(target), { recursive: true });
+								Fs.writeFileSync(target, file.data);
+								output.push({ name: file.name, filename: Path.relative(Path.resolve(cfg.root), target), size: file.size });
+							}
+							status.done++;
+							instance.status(status, 500);
+							$.send('output', output);
+							return;
+						}
+
+						for (let file of list) {
+							if (cfg.output === 'base64')
+								file.data = file.data.toString('base64');
+							else if (cfg.output === 'text')
+								file.data = file.data.toString('utf8');
+						}
+
+						status.done++;
+						status.error = '';
+						instance.status(status, 500);
+						$.send('output', list);
+						return;
+
+					case 'gzip':
+
+						let plain = opt.filename || opt.base64 || opt.data !== undefined ? readinput() : tobuffer(data);
+						if (!plain) {
+							fail('No data');
+							return;
+						}
+						if (plain.length > maxsize) {
+							fail('The data are larger than the limit');
+							return;
+						}
+						send(Zlib.gzipSync(plain), '.gz');
+						return;
+
+					case 'gunzip':
+
+						let packed = readinput();
+						if (!packed) {
+							fail('No data');
+							return;
+						}
+
+						let result = Zlib.gunzipSync(packed, { maxOutputLength: maxsize });
+
+						if (cfg.output === 'text') {
+							status.done++;
+							instance.status(status, 500);
+							$.send('output', { data: result.toString('utf8'), size: result.length });
+						} else
+							send(result, '');
+						return;
+
+					default:
+						fail('Unsupported operation');
+						return;
+				}
+
+			} catch (e) {
+				fail(e.code === 'ERR_BUFFER_TOO_LARGE' || e.code === 'ERR_OUT_OF_RANGE' ? 'The unpacked data are larger than the limit' : e.code === 'ENOENT' ? 'File not found' : (e.message || (e + '')));
+			}
+		};
+
+		instance.status(status);
+	};
+
+</script>
+
+<readme>
+The component creates and opens ZIP archives and compresses data with GZIP.
+
+### ZIP
+
+__Input__: `[{ name: 'report.pdf', data: Buffer|String|Object }]` or `{ files: [...] }`. `filename` instead of `data` reads a file inside the __Root directory__. Folders in names are kept (`2026/report.pdf`), the same name twice gets a number.
+
+__Output__: `{ data: Buffer, size: Number, files: Number }` (or `base64`, or `filename` with the output __File__).
+
+### Unzip
+
+__Input__: a Buffer, base64, `{ data: Buffer }`, `{ base64: String }` or `{ filename: String }` inside the __Root directory__.
+
+__Output__: `[{ name: String, data: Buffer|String, size: Number }]`. The output __Text__ returns the files as UTF-8 text, __File__ writes them into the folder __File name__ (or `target`) inside the __Root directory__.
+
+### GZIP / GUNZIP
+
+__Input__: data or a file. __Output__ like ZIP, __Text__ returns the unpacked text.
+
+### Safety
+
+- __Max. size__ limits the size of the unpacked data and __Max. files__ the number of files, so a small "ZIP bomb" can't fill the memory or the disk.
+- Names with `..`, absolute paths and symbolic links in archives are refused or skipped: nothing is written outside the root directory.
+- Encrypted and ZIP64 archives are not supported.
+
+The message can choose the operation with `operation`.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.operation" config="type:select;required:1;dirsource:zip|ZIP,unzip|Unzip,gzip|GZIP,gunzip|GUNZIP">Operation</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.output" config="type:select;required:1;dirsource:buffer|Buffer,base64|Base64,text|Text,file|File">Output</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.root" config="monospace:1;placeholder:/www/flow/files">Root directory</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.filename" config="monospace:1">File name</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.maxsize" config="type:number;format:;ricon:!MB">Max. size</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.maxfiles" config="type:number;format:">Max. files</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="$CONFIG" config="template" class="block">
+			<script type="text/html">
+				<div class="b" style="text-transform:uppercase">{{ value.operation }}</div>
+			</script>
+		</ui-bind>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.done | format(0) }}</b>Done</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

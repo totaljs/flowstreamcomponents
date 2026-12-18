@@ -1,0 +1,322 @@
+<script total>
+
+	exports.id = 'image';
+	exports.name = 'Image';
+	exports.group = 'Files';
+	exports.version = '1';
+	exports.icon = 'ti ti-image';
+	exports.author = 'Total.js';
+	exports.config = { mode: 'fit', width: 800, height: 600, enlarge: false, format: 'keep', quality: 85, background: 'white', grayscale: false, rotate: 0, strip: true, output: 'buffer', root: '', maxsize: 20 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+
+	const FORMATS = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
+
+	// The type comes from the bytes, never from the name: other formats (SVG, PostScript, MVG...) are refused
+	var detect = exports.detect = function(buffer) {
+		if (!buffer || buffer.length < 12)
+			return null;
+		if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF)
+			return 'jpg';
+		if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])))
+			return 'png';
+		if (buffer.toString('ascii', 0, 6) === 'GIF87a' || buffer.toString('ascii', 0, 6) === 'GIF89a')
+			return 'gif';
+		if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP')
+			return 'webp';
+		return null;
+	};
+
+	exports.make = function(instance, config) {
+
+		const Fs = require('fs');
+		const Path = require('path');
+		const Os = require('os');
+
+		var status = { done: 0, errors: 0, error: '' };
+
+		var inroot = function(root, filename) {
+			if (!root || !filename || typeof(filename) !== 'string')
+				return null;
+			var base = Path.resolve(root);
+			var target = Path.resolve(base, filename);
+			return target === base || target.startsWith(base + Path.sep) ? target : null;
+		};
+
+		var size = function(value, max) {
+			value = Math.round(+value || 0);
+			return value > 0 ? Math.min(value, max || 10000) : 0;
+		};
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+			var opt = data && typeof(data) === 'object' && !(data instanceof Buffer) ? data : {};
+			var buffer = null;
+			var maxsize = (+cfg.maxsize || 20) * 1024 * 1024;
+
+			var fail = function(error) {
+				status.errors++;
+				status.error = error;
+				instance.status(status, 500);
+				$.send('error', { error: error });
+			};
+
+			// The image: a Buffer, base64, { data: Buffer|base64 } or { filename } inside the root directory
+			var source = data instanceof Buffer ? data : opt.data !== undefined ? opt.data : opt.buffer !== undefined ? opt.buffer : typeof(data) === 'string' ? data : null;
+
+			if (source instanceof Buffer)
+				buffer = source;
+			else if (typeof(source) === 'string')
+				buffer = Buffer.from(source.replace(/^data:image\/[a-z]+;base64,/i, ''), 'base64');
+			else if (opt.filename) {
+				let filename = inroot(cfg.root, opt.filename);
+				if (!filename) {
+					fail('The file is outside the root directory');
+					return;
+				}
+				try {
+					let stat = Fs.statSync(filename);
+					if (stat.size > maxsize) {
+						fail('The image is too large');
+						return;
+					}
+					buffer = Fs.readFileSync(filename);
+				} catch (e) {
+					fail('The file can\'t be read');
+					return;
+				}
+			}
+
+			if (!buffer || !buffer.length) {
+				fail('No image');
+				return;
+			}
+
+			if (buffer.length > maxsize) {
+				fail('The image is too large');
+				return;
+			}
+
+			var type = detect(buffer);
+			if (!type) {
+				fail('Unsupported image, use JPG, PNG, GIF or WebP');
+				return;
+			}
+
+			var format = opt.format || cfg.format;
+			if (!FORMATS[format])
+				format = type;
+
+			var width = size(opt.width != null ? opt.width : cfg.width);
+			var height = size(opt.height != null ? opt.height : cfg.height);
+			var mode = opt.mode || cfg.mode;
+			var background = (/^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20})$/).test(cfg.background || '') ? cfg.background : 'white';
+			var quality = Math.min(Math.max(Math.round(+cfg.quality || 85), 1), 100);
+			var rotate = [90, 180, 270].includes(+cfg.rotate) ? +cfg.rotate : 0;
+
+			if ((mode === 'cover' || mode === 'crop') && (!width || !height)) {
+				fail('This mode needs width and height');
+				return;
+			}
+
+			var id = require('crypto').randomBytes(8).toString('hex');
+			var tmp = Os.tmpdir();
+			var input = Path.join(tmp, 'flow_image_' + id + '.' + type);
+			var output = Path.join(tmp, 'flow_image_' + id + '_out.' + format);
+
+			var cleanup = function() {
+				Fs.unlink(input, NOOP);
+				Fs.unlink(output, NOOP);
+			};
+
+			Fs.writeFile(input, buffer, function(err) {
+
+				if (err) {
+					fail(err.message);
+					return;
+				}
+
+				// The format prefix forces the decoder, so the content can't choose another one
+				var image = Image.load(type + ':' + input);
+
+				image.push('-auto-orient', null, 0);
+
+				if (width || height) {
+					switch (mode) {
+						case 'cover':
+							image.resize(width, height, '^').background(background).align('center').crop(width, height);
+							break;
+						case 'pad':
+							image.resize(width, height, cfg.enlarge ? '' : '>').background(background).align('center').extent(width, height);
+							break;
+						default:
+							image.resize(width, height, cfg.enlarge ? '' : '>');
+							break;
+					}
+				}
+
+				rotate && image.rotate(rotate);
+				cfg.grayscale && image.grayscale();
+				cfg.strip !== false && image.push('-strip', null, 9);
+				(format === 'jpg' || format === 'webp') && image.quality(quality);
+				format === 'jpg' && type !== 'jpg' && image.push('-flatten', null, 9);
+				format === 'jpg' && image.push('-background', background, 2, true);
+
+				image.save(format + ':' + output, function(err) {
+
+					if (err) {
+						cleanup();
+						fail('The image can\'t be converted: ' + ((err.message || '') + '').split('\n')[0].substring(0, 200));
+						return;
+					}
+
+					Fs.readFile(output, function(err, result) {
+
+						cleanup();
+
+						if (err || !result || !result.length) {
+							fail('The image can\'t be converted');
+							return;
+						}
+
+						var dimensions = null;
+						try {
+							dimensions = Image.measure(format, result);
+						} catch (e) {}
+
+						var response = { type: FORMATS[format], format: format, size: result.length };
+
+						if (dimensions) {
+							response.width = dimensions.width;
+							response.height = dimensions.height;
+						}
+
+						switch (cfg.output) {
+							case 'base64':
+								response.data = result.toString('base64');
+								break;
+							case 'file':
+								let name = opt.target || (opt.filename ? opt.filename.replace(/\.[a-z0-9]+$/i, '') + '_' + (width || 0) + 'x' + (height || 0) + '.' + format : null);
+								let target = name ? inroot(cfg.root, name) : null;
+								if (!target) {
+									fail('The target is outside the root directory');
+									return;
+								}
+								try {
+									Fs.mkdirSync(Path.dirname(target), { recursive: true });
+									Fs.writeFileSync(target, result);
+								} catch (e) {
+									fail('The file can\'t be saved');
+									return;
+								}
+								response.filename = Path.relative(Path.resolve(cfg.root), target);
+								break;
+							default:
+								response.data = result;
+								break;
+						}
+
+						status.done++;
+						status.error = '';
+						instance.status(status, 500);
+						$.send('output', response);
+					});
+				});
+			});
+		};
+
+		instance.status(status);
+	};
+
+</script>
+
+<readme>
+The component resizes, crops and converts images: thumbnails, product photos, avatars, images for the web.
+
+It needs [GraphicsMagick](http://www.graphicsmagick.org) (default in Total.js) or ImageMagick on the server.
+
+__Input__:
+
+- a Buffer, e.g. from __File reader__ (type `buffer`) or an HTTP upload
+- a base64 string (also a data URL)
+- `{ data: Buffer|String, width: Number, height: Number, mode: String, format: String }`, the fields override the settings
+- `{ filename: 'photos/a.jpg' }` reads a file inside the __Root directory__
+
+__Modes__:
+
+- __Fit__: the image fits into the size, the proportions are kept
+- __Cover__: fills the size exactly and crops what is outside (good for thumbnails)
+- __Pad__: fits into the size and fills the rest with the __Background__ colour
+
+__Output__: `{ data: Buffer|String, type: 'image/webp', format: 'webp', size: Number }` `width` and `height`. With the output __File__ the image is saved inside the __Root directory__ (`target` in the message, or a name made from `filename`) and the output contains `filename`.
+
+- Only JPG, PNG, GIF and WebP images are accepted, detected from the content.
+- __Remove metadata__ removes EXIF data such as the GPS position of the photo. The image is rotated by its EXIF orientation first.
+- Images are never enlarged unless __Enlarge__ is on.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.mode" config="type:select;required:1;dirsource:fit|Fit,cover|Cover,pad|Pad">Mode</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.width" config="type:number;format:;ricon:!px">Width</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.height" config="type:number;format:;ricon:!px">Height</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.rotate" config="type:select;dirsource:0|None,90|90°,180|180°,270|270°">Rotate</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.format" config="type:select;required:1;dirsource:keep|Keep,jpg|JPG,png|PNG,webp|WebP,gif|GIF">Format</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.quality" config="type:number;format:;ricon:!%">Quality</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.background" config="monospace:1">Background</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.maxsize" config="type:number;format:;ricon:!MB">Max. size</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.output" config="type:select;required:1;dirsource:buffer|Buffer,base64|Base64,file|File">Output</ui-component>
+			</div>
+			<div class="col-md-9 m">
+				<ui-component name="input" path="?.root" config="monospace:1;placeholder:/www/flow/images">Root directory</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.enlarge" config="type:checkbox">Enlarge small images</ui-component>
+		<ui-component name="input" path="?.grayscale" config="type:checkbox">Grayscale</ui-component>
+		<ui-component name="input" path="?.strip" config="type:checkbox">Remove metadata</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.done | format(0) }}</b>Done</div>
+				<div><b>{{ value.errors | format(0) }}</b>Errors</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

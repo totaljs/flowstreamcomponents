@@ -1,0 +1,187 @@
+<script total>
+
+	exports.id = 'websocketclient';
+	exports.name = 'WebSocket client';
+	exports.group = 'Network';
+	exports.version = '1';
+	exports.icon = 'ti ti-plug';
+	exports.author = 'Total.js';
+	exports.config = { url: '', type: 'json', headers: '', protocol: '', reconnect: 5, verify: true };
+	exports.inputs = [{ id: 'input', name: 'Send' }];
+	exports.outputs = [{ id: 'output', name: 'Message' }, { id: 'status', name: 'Status' }];
+
+	exports.make = function(instance, config) {
+
+		var client = null;
+		var status = { online: false, received: 0, sent: 0, error: '' };
+
+		var refresh = function() {
+			instance.status(status, 500);
+		};
+
+		var disconnect = function() {
+			if (client) {
+				let tmp = client;
+				client = null;
+				tmp.options.reconnect = 0;
+				tmp.removeAllListeners && tmp.removeAllListeners();
+				tmp.close();
+				tmp.destroy && tmp.destroy();
+			}
+			status.online = false;
+		};
+
+		instance.configure = function() {
+
+			disconnect();
+
+			var cfg = instance.replace(config);
+
+			if (!cfg.url) {
+				status.error = 'No URL';
+				refresh();
+				return;
+			}
+
+			if (!(/^wss?:\/\//i).test(cfg.url)) {
+				status.error = 'The URL must start with ws:// or wss://';
+				refresh();
+				return;
+			}
+
+			WEBSOCKETCLIENT(function(ws) {
+
+				client = ws;
+				ws.options.type = cfg.type === 'text' || cfg.type === 'binary' ? cfg.type : 'json';
+				ws.options.reconnect = (+cfg.reconnect || 0) * 1000;
+				ws.options.rejectunauthorized = cfg.verify !== false;
+
+				// "Name: value" per line, e.g. Authorization: Bearer {token}
+				for (let line of (cfg.headers || '').split('\n')) {
+					let index = line.indexOf(':');
+					if (index > 0) {
+						let key = line.substring(0, index).trim();
+						if ((/^[a-zA-Z0-9-]+$/).test(key))
+							ws.headers[key] = line.substring(index + 1).trim();
+					}
+				}
+
+				ws.on('open', function() {
+					if (client !== ws)
+						return;
+					status.online = true;
+					status.error = '';
+					refresh();
+					instance.send('status', { online: true, url: cfg.url });
+				});
+
+				ws.on('message', function(data) {
+					if (client !== ws)
+						return;
+					status.received++;
+					refresh();
+					instance.send('output', data);
+				});
+
+				ws.on('close', function(code, message) {
+					if (client !== ws)
+						return;
+					var was = status.online;
+					status.online = false;
+					refresh();
+					was && instance.send('status', { online: false, url: cfg.url, code: code, message: message });
+				});
+
+				ws.on('error', function(err) {
+					if (client !== ws)
+						return;
+					status.online = false;
+					status.error = err ? (err.message || err.code || (err + '')) : 'Error';
+					refresh();
+				});
+
+				ws.connect(cfg.url, cfg.protocol || undefined);
+			});
+
+			refresh();
+		};
+
+		instance.message = function($) {
+
+			if (!client || !status.online) {
+				$.destroy();
+				status.error = 'Not connected, the message was dropped';
+				refresh();
+				return;
+			}
+
+			var data = $.data;
+
+			if (client.options.type === 'binary' && !(data instanceof Buffer))
+				data = Buffer.from(typeof(data) === 'object' ? JSON.stringify(data) : (data + ''));
+			else if (client.options.type === 'text' && typeof(data) !== 'string')
+				data = data instanceof Buffer ? data.toString('utf8') : JSON.stringify(data);
+
+			client.send(data);
+			status.sent++;
+			refresh();
+			$.destroy();
+		};
+
+		instance.close = disconnect;
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component connects to a WebSocket server (`ws://` or `wss://`), e.g. live prices, a chat, a device or another Flow.
+
+- __Input__: the data to send. With the type __JSON__ objects are serialized.
+- __Message output__: every message from the server (an object for JSON, a string for text, a Buffer for binary).
+- __Status output__: `{ online: Boolean, url: String, code: Number, message: String }` when the connection opens or closes.
+
+The component reconnects after __Reconnect__ seconds (0 = never). Messages received while it is offline are dropped.
+
+__Headers__: one per line, e.g. `Authorization: Bearer {token}`. Variables are supported. __Verify certificate__ should stay on: turn it off only for your own servers with a self-signed certificate.
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.url" config="required:1;monospace:1;placeholder:wss\://example.com/socket" class="m">URL</ui-component>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.type" config="type:select;required:1;dirsource:json|JSON,text|Text,binary|Binary">Type</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.protocol" config="monospace:1">Subprotocol</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.reconnect" config="type:number;format:;ricon:!s">Reconnect</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.headers" config="type:multiline;monospace:1;height:80;placeholder:Authorization\: Bearer {token}" class="m">Headers</ui-component>
+		<ui-component name="input" path="?.verify" config="type:checkbox">Verify certificate</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div>{{ if value.online }}<span class="green">ONLINE</span>{{ else }}<span class="red">OFFLINE</span>{{ fi }}</div>
+				<div><b>{{ value.received | format(0) }}</b>Received</div>
+				<div><b>{{ value.sent | format(0) }}</b>Sent</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

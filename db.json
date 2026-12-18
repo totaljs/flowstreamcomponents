@@ -36,6 +36,18 @@
 		"readme": "This component performs AI request to OpenAI or OLLAMA.\n\n__Payload__:\n\n```js\n[\n\t{\n\t\trole: 'user',\n\t\tcontent: 'Prompt'\n\t}\n]\n```\n\n__Output__:\n\n```js\n[\n\t{\n\t\trole: 'user',\n\t\tcontent: 'Prompt'\n\t},\n\t{\n\t\trole: 'assistant',\n\t\tcontent: 'Response'\n\t}\n]\n```"
 	},
 	{
+		"id": "aiextract",
+		"group": "AI",
+		"name": "AI extract",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/aiextract.html",
+		"author": "Total.js",
+		"icon": "ti ti-brain",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component reads a text (an email, an order, an invoice, a message) with AI and returns the fields you want as an object.\n\n__Fields__: `key:type` separated by comma, e.g. `customer:string, email:string, total:number, date:date, paid:boolean, products:array`.\n\nTypes: `string`, `number`, `integer`, `boolean`, `date` (`YYYY-MM-DD`), `array` (of strings).\n\n__Input__: a string, `{ text: String }` or any object with the text in __Path__.\n\n__Output__: an object with all fields. A field not found in the text is `null`, the model is told not to invent values. The types are checked again after the AI answers.\n\n__Error output__: `{ error: String }`\n\nIt works with any OpenAI compatible API that supports structured outputs (`response_format: json_schema`): OpenAI, Mistral, OVHcloud AI Endpoints, a local Ollama (`http://127.0.0.1:11434/v1/chat/completions`) and others. __Instructions__ can add rules, e.g. \"Prices are in EUR\"."
+	},
+	{
 		"id": "aitool",
 		"group": "AI",
 		"name": "AI Tool",
@@ -70,6 +82,18 @@
 		"version": "3",
 		"kind": "action",
 		"readme": "This component routes incoming Total.js API data according to the defined API schema. The component extends input data (query, payload and params) with parsed data.\n\n__Input & Output data__:\n\n```js\n{\n\t// REQUIRED payload:\n\tpayload: {\n\t\tschema: 'schema_name/{param_1}/{param_2}?query=arguments',\n\t\tdata: {} // optional, request payload\n\t},\n\tip: String, // optional, IP address\n\turl: String, // optional\n\tlanguage: String, // optional\n\tua: String, // optional, parsed UA\n\tuser: Object, // optional\n\theaders: { key: String }, // optional, request headers\n\tcookies: { key: String }, // optional, cookies\n\tquery: { key: String }, // optional\n\tparams: { key: String }, // optional\n\tfiles: [{ type: String, filename: String, path: String, ext: String, size: Number, width: Number, height: Number }] // optional\n}\n```\n\nIn the case of  `error`, the input data is extended by the `response` property with an error."
+	},
+	{
+		"id": "approval",
+		"group": "Flow",
+		"name": "Approval",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/approval.html",
+		"author": "Total.js",
+		"icon": "ti ti-check-square",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component stops a message until a person approves or rejects it, e.g. a refund, a big order or a publication.\n\n1. A message comes to the __Input__ and waits.\n2. The __Request__ output sends a link and two codes. Send them to the person, e.g. with __Email__, __Telegram__ or __Chat notification__:\n\n```js\n{\n\ttoken: String,\n\turl: 'https://flow.example.com/approval/TOKEN/', // a page with Approve and Reject buttons\n\tapprove: 'approve:TOKEN', // for buttons, e.g. Telegram callback_data\n\treject: 'reject:TOKEN',\n\ttitle: String,\n\ttext: String,\n\texpire: Date\n}\n```\n\n3. The original message continues to __Approved__, __Rejected__ or, after the timeout, to __Timeout__. It contains `message.repo.approval = { token, decision, by, ts }`.\n\n__Input data__: `{ title: String, text: String, ... }` shows the title and the text on the page, any other data is shown as JSON.\n\n__Decision input__: decisions from other channels, e.g. Telegram buttons through __Telegram receive__ (`callback_query`): the text `approve:TOKEN` / `reject:TOKEN`, or `{ token: String, approved: Boolean, by: String }`.\n\n- The link opens a page with buttons. Opening the link never decides anything, because email programs open links to check them.\n- Every request has its own secret token and can be decided only once.\n- __Public address__: the address of this Flow on the internet, e.g. `https://flow.example.com`.\n- Waiting messages live in memory: a restart of the Flow forgets them."
 	},
 	{
 		"id": "tauthtoken",
@@ -528,6 +552,18 @@
 		"readme": "The component receives new emails from a mailbox (IMAP). It reads every unread email once and sends it next.\n\n__Output__:\n\n```js\n{\n\tuid: Number,\n\tmessageid: String,\n\tdate: Date,\n\tfrom: { name: String, address: String },\n\tto: [{ name: String, address: String }],\n\tcc: [{ name: String, address: String }],\n\treplyto: { name: String, address: String },\n\tsubject: String,\n\ttext: String,\n\thtml: String,\n\tattachments: [{ filename: String, type: String, size: Number, data: String }] // \"data\" only with Attachments: Base64 or Buffer\n}\n```\n\n- New emails come immediately (IMAP IDLE), the __Interval__ (seconds) is a safety check.\n- __Mark as read__: recommended. Without it, unread emails are sent only once while the Flow runs, but again after a restart.\n- __Limit__: bigger emails (in MB) are skipped.\n- The password supports variables, e.g. `{imap_password}`. Gmail and Outlook need an app password.\n\nReply with the __Email__ component: `{ to: msg.from.address, subject: 'Re: ' + msg.subject, text: '...' }`."
 	},
 	{
+		"id": "embeddings",
+		"group": "AI",
+		"name": "Embeddings",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/embeddings.html",
+		"author": "Total.js",
+		"icon": "ti ti-vector",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component turns texts into embeddings: lists of numbers which describe the meaning of the text. Similar texts have similar embeddings, so you can search by meaning, e.g. with the __pgvector__ component.\n\n__Input__:\n\n- a string → `{ text: String, embedding: [Number] }`\n- an object → the same object with the embedding in __Target__ (default `embedding`). The text is in __Path__, or in `text`.\n- an array of strings or objects → an array, all texts in one request\n\n__API__:\n\n- __OpenAI compatible__: `https://api.openai.com/v1/embeddings`, Mistral, OVHcloud AI Endpoints and others\n- __Ollama__: `http://127.0.0.1:11434/api/embed` with e.g. `nomic-embed-text` or `bge-m3`\n\n__Error output__: `{ error: String }`\n\nUse the same model for storing and for searching: embeddings of different models can't be compared."
+	},
+	{
 		"id": "end",
 		"group": "Common",
 		"name": "End",
@@ -744,6 +780,18 @@
 		"readme": "The component makes a HTTP request. The response data will be serialized as the payload.\n\n__Response__:\n\n```json\n{\n\tstatus: Number,\n\theaders: { key: value },\n\tcookies: { key: value },\n\thost: String,\n\tbody: String/Object/Buffer\n}\n```"
 	},
 	{
+		"id": "image",
+		"group": "Files",
+		"name": "Image",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/image.html",
+		"author": "Total.js",
+		"icon": "ti ti-image",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component resizes, crops and converts images: thumbnails, product photos, avatars, images for the web.\n\nIt needs [GraphicsMagick](http://www.graphicsmagick.org) (default in Total.js) or ImageMagick on the server.\n\n__Input__:\n\n- a Buffer, e.g. from __File reader__ (type `buffer`) or an HTTP upload\n- a base64 string (also a data URL)\n- `{ data: Buffer|String, width: Number, height: Number, mode: String, format: String }`, the fields override the settings\n- `{ filename: 'photos/a.jpg' }` reads a file inside the __Root directory__\n\n__Modes__:\n\n- __Fit__: the image fits into the size, the proportions are kept\n- __Cover__: fills the size exactly and crops what is outside (good for thumbnails)\n- __Pad__: fits into the size and fills the rest with the __Background__ colour\n\n__Output__: `{ data: Buffer|String, type: 'image/webp', format: 'webp', size: Number }` `width` and `height`. With the output __File__ the image is saved inside the __Root directory__ (`target` in the message, or a name made from `filename`) and the output contains `filename`.\n\n- Only JPG, PNG, GIF and WebP images are accepted, detected from the content.\n- __Remove metadata__ removes EXIF data such as the GPS position of the photo. The image is rotated by its EXIF orientation first.\n- Images are never enlarged unless __Enlarge__ is on."
+	},
+	{
 		"id": "influxdb",
 		"group": "Databases",
 		"name": "Influxdb",
@@ -922,6 +970,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "This component can iterate over an array and only take properties listed in the configuration. __The input must be an array of objects!__\n\n### Example data\n\n```js\n[\n\t{ sensor: { temperature: 25, humidity: 50, ... some more properties }},\n\t{ sensor: { temperature: 24, humidity: 55, ... some more properties }},\n\t{ sensor: { temperature: 23, humidity: 60, ... some more properties }}\n]\n```\n### Example configuration\n\n- `sensor.temperature` -> `temp`\n- `sensor.humidity` -> `hum`\n\n### Example output\n\n```js\n[\n\t{ temp: 25, hum: 50 },\n\t{ temp: 24, hum: 55 },\n\t{ temp: 23, hum: 60 }\n]\n```\n\nIf `Return an Array of Arrays` is checked then\neach of the Map properties will be pushed to a new array, see example bellow\n\n### Example given the data above and this configuration:\n\n`Return an Array of Arrays` -> **checked**\n\n**Map**:\n\n- `sensor.temperature`\n- `sensor.humidity`\n\n### Example output:\n\n```js\n[\n\t[25, 50],\n\t[24, 55],\n\t[23, 60],\n]\n```"
+	},
+	{
+		"id": "mcpclient",
+		"group": "AI",
+		"name": "MCP client",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/mcpclient.html",
+		"author": "Total.js",
+		"icon": "ti ti-robot",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component connects to an MCP server (Model Context Protocol, Streamable HTTP) and uses its tools.\n\n### Tools for the AI Agent\n\nWith __Register tools for AI Agent__, every tool of the server becomes a Total.js Action named __Prefix__ + tool name (e.g. `mcp_search`). Choose these tools in the __AI Agent__ component like any other tool. __Allowed tools__ (comma separated) registers only some of them.\n\n### Calling a tool directly\n\n__Input__:\n\n```js\n{ tool: 'search', arguments: { query: 'invoice' } } // calls a tool\n{ method: 'tools/list' } // lists the tools\n```\n\n__Output__:\n\n```js\n{\n\ttool: String,\n\tcontent: [Object], // MCP content (text, image, resource...)\n\ttext: String, // all text parts together\n\tstructured: Object // structured result, when the tool returns one\n}\n```\n\n__Error output__: `{ error: String, tool: String }`, also when the tool reports an error.\n\nThe token is sent as `Authorization: Bearer ...` and supports variables, e.g. `{mcp_token}`. Registering tools needs Total.js 5."
 	},
 	{
 		"id": "measuretime",
@@ -1234,6 +1294,18 @@
 		"version": "2",
 		"kind": "output",
 		"readme": "The component can send data from an encapsulated FlowStream."
+	},
+	{
+		"id": "pgvector",
+		"group": "AI",
+		"name": "pgvector",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/pgvector.html",
+		"author": "Total.js",
+		"icon": "ti ti-database",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component stores embeddings in PostgreSQL with the [pgvector](https://github.com/pgvector/pgvector) extension and searches texts by meaning. Together with __Embeddings__ and __AI Agent__ the AI can answer with your own documents (RAG).\n\n```\nStore:  [document] → [Embeddings] → [pgvector: store]\nSearch: [question] → [Embeddings] → [pgvector: search] → [AI Agent]\n```\n\nThe component creates the table and the index when they don't exist. The extension must be available in PostgreSQL (e.g. the Docker image `pgvector/pgvector`).\n\n### Store\n\n```js\n{ id: 'doc-1', content: 'Text', metadata: { lang: 'es' }, embedding: [Number] } // or an array of these\n```\n\nAn existing `id` is updated. Output: `{ operation: 'store', count: Number }`\n\n### Search\n\n```js\n{ embedding: [Number], limit: 5, filter: { lang: 'es' }, minscore: 0.5 }\n```\n\nOutput: `[{ id, content, metadata, score }]`, the most similar first. `score` is the cosine similarity: 1 is the same meaning. `filter` keeps only rows whose metadata contain these values.\n\n### Delete\n\n```js\n{ operation: 'delete', id: 'doc-1' } // or an array of IDs\n```\n\nThe message can choose the operation with `operation`. __Dimensions__ must match the embedding model (e.g. 1536 for `text-embedding-3-small`, 768 for `nomic-embed-text`, 1024 for `bge-m3`)."
 	},
 	{
 		"id": "tapiplatenumber",
@@ -1572,6 +1644,18 @@
 		"readme": "The component installs Total.js server-side extension. In other words: it can evaluate JavaScript code when the component is initialized or the component settings is changed."
 	},
 	{
+		"id": "sftp",
+		"group": "Files",
+		"name": "SFTP",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/sftp.html",
+		"author": "Total.js",
+		"icon": "ti ti-server",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component works with files on an SFTP server (SSH), e.g. bank files, exports for partners, backups.\n\n__Operations__ (the message can choose one with `operation`):\n\n- __List__: `{ path: '/in' }` → `[{ name, path, type: 'file'|'directory'|'link', size, modified }]`\n- __Get__: `{ path: '/in/report.csv' }` → `{ path, name, size, data }`. The output __File__ saves the file inside the __Root directory__ (name in `target`).\n- __Put__: `{ path: '/out/report.csv', data: Buffer|String|Object }` or `{ path: '/out/', filename: 'local.csv' }` (a file inside the __Root directory__). A Buffer as the message is uploaded to __Path__.\n- __Delete__: `{ path: '/in/old.csv' }`\n- __Make folder__: `{ path: '/out/2026' }`\n- __Rename / move__: `{ path: '/in/a.csv', to: '/done/a.csv' }`\n- __Info__: `{ path }` → `{ path, type, size, modified }`\n\nA relative path is joined with the __Path__ from the settings. A string as the message is the path.\n\n__Errors__ go to the __Error__ output: `{ error, operation, path }`.\n\n### Security\n\n- Sign in with a password or a private key (OpenSSH or PEM, with an optional passphrase). Use variables for secrets, e.g. `{sftp_password}`.\n- __Server fingerprint__ protects against a fake server. Leave it empty for the first connection: the status shows the fingerprint of the server (`SHA256:...`). Compare it with the fingerprint from your provider and copy it into the settings.\n- __Max. size__ limits downloaded and uploaded files."
+	},
+	{
 		"id": "sms",
 		"group": "Total.js API",
 		"name": "SMS",
@@ -1726,6 +1810,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "The component uses server-side implementation of [Tangular template engine](https://docs.totaljs.com/components/40d06002lm50c/).\n\n## Example\n\n__Incomming data__:\n\n```js\n{\n\tapp_name: 'Total.js Flow'\n}\n```\n\n__Template__:\n\n```html\nApp name: {{ value.app_name }}\n```\n\n- `$` type `{MessageInstance}` <https://docs.totaljs.com/total4/40844001ni51c/>\n\nIn the example bellow, the $.refs.controller is only available if the message was created by the Route component:\n\n```html\nURL: {{ $.refs.controller.url }}\n```"
+	},
+	{
+		"id": "tcp",
+		"group": "Network",
+		"name": "TCP",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/tcp.html",
+		"author": "Total.js",
+		"icon": "ti ti-network",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component sends and receives data over TCP, e.g. devices, printers, PLC gateways, scales, old systems.\n\n### Client\n\nConnects to __Host__:__Port__ and reconnects after __Reconnect__ seconds.\n\n- __Input__: data to send (a string, an object as JSON, or a Buffer)\n- __Data output__: every message received\n\n### Server\n\nListens on __Host__:__Port__ (`0.0.0.0` for all networks).\n\n- __Data output__: `{ client: String, address: String, data: ... }`\n- __Input__: `{ client: '1', data: ... }` answers one client, other data goes to all clients\n- __Status output__ tells when clients connect and disconnect\n\n### Messages\n\n__Delimiter__ splits the stream into messages and is added to every sent message (default `\\n`, also `\\r\\n`, `\\0`). Empty = every received chunk is a message (TCP can split or join chunks, so use a delimiter whenever you can).\n\n__Encoding__: `utf8`, `latin1`, `hex`, `base64` or `buffer`. __Parse JSON__ turns received JSON into objects."
 	},
 	{
 		"id": "telegram",
@@ -1896,6 +1992,18 @@
 		"readme": "The component triggers data into the Flow."
 	},
 	{
+		"id": "udp",
+		"group": "Network",
+		"name": "UDP",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/udp.html",
+		"author": "Total.js",
+		"icon": "ti ti-wifi",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component sends and receives UDP datagrams, e.g. sensors, Syslog, StatsD, devices on the local network.\n\n- __Input__: data to send to __Host__:__Target port__ (a string, an object as JSON, or a Buffer). `{ host: String, port: Number, data: ... }` sends to another address. An item from the output (`{ address, port, data }`) can be sent back as an answer.\n- __Data output__: `{ data: ..., address: String, port: Number }` when __Listen__ is on.\n\n__Listen__ receives datagrams on __Bind address__:__Port__ (`0.0.0.0` for all networks). __Broadcast__ allows sending to broadcast addresses such as `255.255.255.255`.\n\n__Encoding__: `utf8`, `latin1`, `hex`, `base64` or `buffer`. __Parse JSON__ turns received JSON into objects.\n\nUDP doesn't guarantee delivery or order. A datagram can have at most 65,507 bytes."
+	},
+	{
 		"id": "tuploadedfiles",
 		"group": "Total.js",
 		"name": "Uploaded files",
@@ -1980,6 +2088,18 @@
 		"readme": "This component creates a WebSocket endpoint. Initial message data is stored in the memory of new clients.\n\n- `message.data {Object}` data from a WebSocket message\n- `message.refs.client {Object}` contains a client controller\n- `message.refs.controller {Object}` contains a WebSocket controller"
 	},
 	{
+		"id": "websocketclient",
+		"group": "Network",
+		"name": "WebSocket client",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/websocketclient.html",
+		"author": "Total.js",
+		"icon": "ti ti-plug",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component connects to a WebSocket server (`ws://` or `wss://`), e.g. live prices, a chat, a device or another Flow.\n\n- __Input__: the data to send. With the type __JSON__ objects are serialized.\n- __Message output__: every message from the server (an object for JSON, a string for text, a Buffer for binary).\n- __Status output__: `{ online: Boolean, url: String, code: Number, message: String }` when the connection opens or closes.\n\nThe component reconnects after __Reconnect__ seconds (0 = never). Messages received while it is offline are dropped.\n\n__Headers__: one per line, e.g. `Authorization: Bearer {token}`. Variables are supported. __Verify certificate__ should stay on: turn it off only for your own servers with a self-signed certificate."
+	},
+	{
 		"id": "xmlparser",
 		"group": "Common",
 		"name": "XML parser",
@@ -1990,5 +2110,17 @@
 		"version": "1",
 		"kind": "",
 		"readme": "Parse XML from string.\n- __Input__: {String}\n- __Ouput__: {String}"
+	},
+	{
+		"id": "zip",
+		"group": "Files",
+		"name": "ZIP",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/zip.html",
+		"author": "Total.js",
+		"icon": "ti ti-compress",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component creates and opens ZIP archives and compresses data with GZIP.\n\n### ZIP\n\n__Input__: `[{ name: 'report.pdf', data: Buffer|String|Object }]` or `{ files: [...] }`. `filename` instead of `data` reads a file inside the __Root directory__. Folders in names are kept (`2026/report.pdf`), the same name twice gets a number.\n\n__Output__: `{ data: Buffer, size: Number, files: Number }` (or `base64`, or `filename` with the output __File__).\n\n### Unzip\n\n__Input__: a Buffer, base64, `{ data: Buffer }`, `{ base64: String }` or `{ filename: String }` inside the __Root directory__.\n\n__Output__: `[{ name: String, data: Buffer|String, size: Number }]`. The output __Text__ returns the files as UTF-8 text, __File__ writes them into the folder __File name__ (or `target`) inside the __Root directory__.\n\n### GZIP / GUNZIP\n\n__Input__: data or a file. __Output__ like ZIP, __Text__ returns the unpacked text.\n\n### Safety\n\n- __Max. size__ limits the size of the unpacked data and __Max. files__ the number of files, so a small \"ZIP bomb\" can't fill the memory or the disk.\n- Names with `..`, absolute paths and symbolic links in archives are refused or skipped: nothing is written outside the root directory.\n- Encrypted and ZIP64 archives are not supported.\n\nThe message can choose the operation with `operation`."
 	}
 ]

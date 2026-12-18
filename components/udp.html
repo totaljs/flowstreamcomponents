@@ -1,0 +1,196 @@
+<script total>
+
+	exports.id = 'udp';
+	exports.name = 'UDP';
+	exports.group = 'Network';
+	exports.version = '1';
+	exports.icon = 'ti ti-wifi';
+	exports.author = 'Total.js';
+	exports.config = { listen: false, bind: '0.0.0.0', port: 9001, host: '127.0.0.1', target: 9002, encoding: 'utf8', json: false, broadcast: false };
+	exports.inputs = [{ id: 'input', name: 'Send' }];
+	exports.outputs = [{ id: 'output', name: 'Data' }];
+
+	exports.make = function(instance, config) {
+
+		const Dgram = require('dgram');
+
+		var socket = null;
+		var cfg = {};
+		var status = { online: false, received: 0, sent: 0, error: '' };
+
+		var refresh = function() {
+			instance.status(status, 500);
+		};
+
+		var decode = function(buffer) {
+			if (cfg.encoding === 'buffer')
+				return buffer;
+			var text = buffer.toString(cfg.encoding === 'hex' || cfg.encoding === 'base64' || cfg.encoding === 'latin1' ? cfg.encoding : 'utf8');
+			if (cfg.json) {
+				try {
+					return JSON.parse(text);
+				} catch (e) {}
+			}
+			return text;
+		};
+
+		var stop = function() {
+			if (socket) {
+				socket.removeAllListeners();
+				socket.on('error', NOOP);
+				try {
+					socket.close();
+				} catch (e) {}
+				socket = null;
+			}
+			status.online = false;
+		};
+
+		instance.configure = function() {
+
+			stop();
+			cfg = instance.replace(config);
+
+			var current = socket = Dgram.createSocket({ type: (cfg.bind || '').indexOf(':') !== -1 || (cfg.host || '').indexOf(':') !== -1 ? 'udp6' : 'udp4', reuseAddr: true });
+
+			current.on('error', function(err) {
+				status.error = err.message || err.code;
+				status.online = false;
+				refresh();
+			});
+
+			current.on('message', function(buffer, info) {
+				status.received++;
+				refresh();
+				instance.send('output', { data: decode(buffer), address: info.address, port: info.port });
+			});
+
+			var ready = function() {
+				if (cfg.broadcast)
+					current.setBroadcast(true);
+				status.online = true;
+				status.error = '';
+				refresh();
+			};
+
+			if (cfg.listen) {
+				if (!(+cfg.port > 0 && +cfg.port < 65536)) {
+					status.error = 'Invalid port';
+					refresh();
+					return;
+				}
+				current.bind(+cfg.port, cfg.bind || '0.0.0.0', ready);
+			} else
+				current.bind(0, ready);
+
+			refresh();
+		};
+
+		instance.message = function($) {
+
+			var data = $.data;
+			var host = cfg.host;
+			var port = +cfg.target;
+
+			// { host, port, data } sends to another address, e.g. an answer to { address, port } from the output
+			if (data && typeof(data) === 'object' && !(data instanceof Buffer) && data.data !== undefined && (data.host || data.address || data.port)) {
+				host = data.host || data.address || host;
+				port = +(data.port || port);
+				data = data.data;
+			}
+
+			if (!socket || !status.online || !host || !(port > 0 && port < 65536)) {
+				status.error = 'No target or not ready';
+				refresh();
+				$.destroy();
+				return;
+			}
+
+			var buffer = data instanceof Buffer ? data : Buffer.from(typeof(data) === 'object' ? JSON.stringify(data) : (data + ''), cfg.encoding === 'latin1' ? 'latin1' : 'utf8');
+
+			if (buffer.length > 65507) {
+				status.error = 'The datagram is too large';
+				refresh();
+				$.destroy();
+				return;
+			}
+
+			socket.send(buffer, port, host, function(err) {
+				if (err)
+					status.error = err.message || err.code;
+				else
+					status.sent++;
+				refresh();
+			});
+
+			$.destroy();
+		};
+
+		instance.close = stop;
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component sends and receives UDP datagrams, e.g. sensors, Syslog, StatsD, devices on the local network.
+
+- __Input__: data to send to __Host__:__Target port__ (a string, an object as JSON, or a Buffer). `{ host: String, port: Number, data: ... }` sends to another address. An item from the output (`{ address, port, data }`) can be sent back as an answer.
+- __Data output__: `{ data: ..., address: String, port: Number }` when __Listen__ is on.
+
+__Listen__ receives datagrams on __Bind address__:__Port__ (`0.0.0.0` for all networks). __Broadcast__ allows sending to broadcast addresses such as `255.255.255.255`.
+
+__Encoding__: `utf8`, `latin1`, `hex`, `base64` or `buffer`. __Parse JSON__ turns received JSON into objects.
+
+UDP doesn't guarantee delivery or order. A datagram can have at most 65,507 bytes.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.host" config="monospace:1">Host</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.target" config="type:number;format:">Target port</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.listen" config="type:checkbox" class="m">Listen</ui-component>
+		<div class="row" data-bind="?.listen__show">
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.bind" config="monospace:1">Bind address</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.port" config="type:number;format:">Port</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.encoding" config="type:select;required:1;dirsource:utf8|UTF-8,latin1|Latin 1,hex|Hex,base64|Base64,buffer|Buffer">Encoding</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.json" config="type:checkbox">Parse JSON</ui-component>
+		<ui-component name="input" path="?.broadcast" config="type:checkbox">Broadcast</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div>{{ if value.online }}<span class="green">READY</span>{{ else }}<span class="red">OFFLINE</span>{{ fi }}</div>
+				<div><b>{{ value.received | format(0) }}</b>Received</div>
+				<div><b>{{ value.sent | format(0) }}</b>Sent</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>
