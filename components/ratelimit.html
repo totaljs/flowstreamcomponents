@@ -1,0 +1,133 @@
+<script total>
+
+	exports.id = 'ratelimit';
+	exports.name = 'Rate limit';
+	exports.group = 'Security';
+	exports.version = '1';
+	exports.icon = 'ti ti-traffic-light';
+	exports.author = 'Total.js';
+	exports.config = { key: 'id', count: 10, period: 60 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Allowed' }, { id: 'blocked', name: 'Blocked' }];
+
+	exports.make = function(instance, config) {
+
+		var keys = new Map();
+		var status = { keys: 0, allowed: 0, blocked: 0 };
+
+		var refresh = function() {
+			status.keys = keys.size;
+			instance.status(status, 500);
+		};
+
+		var clean = function() {
+			var now = Date.now();
+			for (let [key, item] of keys) {
+				if (item.reset <= now)
+					keys.delete(key);
+			}
+			refresh();
+		};
+
+		var interval = setInterval(clean, 5000);
+
+		instance.message = function($) {
+
+			var data = $.data;
+			var key = config.key ? (data && typeof(data) === 'object' ? U.get(data, config.key) : undefined) : data;
+
+			// Messages without a key can't be counted, so they are blocked
+			if (key == null || key === '' || typeof(key) === 'object') {
+				status.blocked++;
+				refresh();
+				$.send('blocked');
+				return;
+			}
+
+			key = key + '';
+
+			var now = Date.now();
+			var item = keys.get(key);
+
+			if (!item || item.reset <= now) {
+				item = { count: 0, reset: now + (config.period > 0 ? config.period : 60) * 1000 };
+				keys.set(key, item);
+			}
+
+			if (item.count >= (config.count > 0 ? config.count : 1)) {
+				status.blocked++;
+				refresh();
+				$.repo.ratelimit = { key: key, retry: Math.ceil((item.reset - now) / 1000) };
+				$.send('blocked');
+				return;
+			}
+
+			item.count++;
+			status.allowed++;
+			refresh();
+			$.send('output');
+		};
+
+		instance.trigger = function() {
+			keys.clear();
+			refresh();
+		};
+
+		instance.close = function() {
+			clearInterval(interval);
+			keys.clear();
+		};
+
+		refresh();
+	};
+
+</script>
+
+<readme>
+The component limits how many messages one key can send in a period, e.g. 10 requests per minute for every user, customer or API key.
+
+- __Key__: the property with the key, e.g. `user.id` or `apikey`. Empty means the whole message.
+- __Count__: allowed messages in the period.
+- __Period__: in seconds. The period of a key starts with its first message.
+
+__Outputs__: the message continues unchanged to __Allowed__ or __Blocked__. A blocked message has `message.repo.ratelimit = { key: String, retry: Number }` with the seconds until the key is allowed again. Messages without the key are always blocked.
+
+The __Reset__ button allows all keys again. Counters live in memory.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.key" config="monospace:1;placeholder:the whole message">Key</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.count" config="type:number;format:;required:1">Count</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.period" config="type:number;format:;ricon:!s;required:1">Period</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<button class="button exec" data-exec="FUNC.trigger">Reset</button>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.keys | format(0) }}</b>Keys</div>
+				<div><b>{{ value.allowed | format(0) }}</b>Allowed</div>
+				<div><b>{{ value.blocked | format(0) }}</b>Blocked</div>
+			</script>
+		</ui-bind>
+	</footer>
+</body>

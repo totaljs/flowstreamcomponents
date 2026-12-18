@@ -1,0 +1,188 @@
+<script total>
+
+	exports.id = 'aggregate';
+	exports.name = 'Aggregate';
+	exports.group = 'Stats';
+	exports.version = '1';
+	exports.icon = 'ti ti-chart-bar';
+	exports.author = 'Total.js';
+	exports.config = { interval: 60000, path: '', group: '', empty: false };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }];
+
+	exports.make = function(instance, config) {
+
+		var timer = null;
+		var groups = {};
+		var from = new Date();
+		var status = { count: 0, ignored: 0 };
+
+		var round = function(value) {
+			return Math.round(value * 1000000) / 1000000;
+		};
+
+		var result = function(item) {
+			return { count: item.count, sum: round(item.sum), avg: round(item.sum / item.count), min: item.min, max: item.max, first: item.first, last: item.last };
+		};
+
+		var flush = function() {
+
+			var to = new Date();
+			var keys = Object.keys(groups);
+
+			if (keys.length || config.empty) {
+
+				var output = { from: from, to: to };
+
+				if (config.group) {
+					output.groups = {};
+					for (let key of keys)
+						output.groups[key] = result(groups[key]);
+				} else if (groups['']) {
+					Object.assign(output, result(groups['']));
+				} else {
+					output.count = 0;
+				}
+
+				instance.send('output', output);
+			}
+
+			groups = {};
+			from = to;
+			status.count = 0;
+			instance.status(status, 500);
+		};
+
+		instance.message = function($) {
+
+			var data = $.data;
+			var value = config.path ? (data && typeof(data) === 'object' ? U.get(data, config.path) : undefined) : data;
+
+			$.destroy();
+
+			if (typeof(value) === 'string')
+				value = value.trim() ? +value : NaN;
+
+			if (typeof(value) !== 'number' || !isFinite(value)) {
+				status.ignored++;
+				instance.status(status, 500);
+				return;
+			}
+
+			var key = '';
+
+			if (config.group) {
+				key = data && typeof(data) === 'object' ? U.get(data, config.group) : '';
+				key = key == null ? '' : (key + '');
+			}
+
+			var item = groups[key];
+
+			if (item) {
+				item.count++;
+				item.sum += value;
+				if (value < item.min)
+					item.min = value;
+				if (value > item.max)
+					item.max = value;
+				item.last = value;
+			} else
+				groups[key] = { count: 1, sum: value, min: value, max: value, first: value, last: value };
+
+			status.count++;
+			instance.status(status, 500);
+		};
+
+		instance.trigger = flush;
+
+		instance.configure = function() {
+			timer && clearInterval(timer);
+			timer = null;
+			if (config.interval > 0)
+				timer = setInterval(flush, Math.max(config.interval, 1000));
+		};
+
+		instance.close = function() {
+			timer && clearInterval(timer);
+			timer = null;
+		};
+
+		instance.configure();
+		instance.status(status);
+	};
+
+</script>
+
+<readme>
+The component collects numbers and sends their statistics every interval, e.g. the average temperature of every sensor per minute.
+
+__Input__: a number, or an object with the number in __Path__ (e.g. `temperature`). Values that are not numbers are ignored.
+
+__Output__:
+
+```js
+{
+	from: Date,
+	to: Date,
+	count: Number,
+	sum: Number,
+	avg: Number,
+	min: Number,
+	max: Number,
+	first: Number,
+	last: Number
+}
+```
+
+With __Group by__ (e.g. `sensor`) the statistics are separated:
+
+```js
+{
+	from: Date,
+	to: Date,
+	groups: {
+		'kitchen': { count, sum, avg, min, max, first, last },
+		'garden': { count, sum, avg, min, max, first, last }
+	}
+}
+```
+
+The __Send__ button sends the statistics immediately and starts a new interval. Without data the component sends nothing, unless __Send empty intervals__ is enabled.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.interval" config="type:number;format:;ricon:!ms;required:1">Interval</ui-component>
+			</div>
+			<div class="col-md-5 m">
+				<ui-component name="input" path="?.path" config="monospace:1;placeholder:path.to.number">Path</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.group" config="monospace:1;placeholder:path.to.key">Group by</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.empty" config="type:checkbox">Send empty intervals</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<button class="button exec" data-exec="FUNC.trigger">Send</button>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.count | format(0) }}</b>Values</div>
+				{{ if value.ignored }}<div><b>{{ value.ignored | format(0) }}</b>Ignored</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

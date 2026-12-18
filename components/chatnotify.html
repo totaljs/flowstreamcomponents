@@ -1,0 +1,211 @@
+<script total>
+
+	exports.id = 'chatnotify';
+	exports.name = 'Chat notification';
+	exports.group = 'Services';
+	exports.version = '1';
+	exports.icon = 'ti ti-bullhorn';
+	exports.author = 'Total.js';
+	exports.config = { service: 'slack', url: '', username: '', title: '', timeout: 15000 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Sent' }, { id: 'error', name: 'Error' }];
+
+	// Builds the body of the incoming webhook for every service
+	var payload = exports.payload = function(service, title, text, username) {
+
+		switch (service) {
+
+			case 'discord':
+				// Discord allows 2000 characters
+				var content = (title ? ('**' + title + '**\n') : '') + text;
+				if (content.length > 2000)
+					content = content.substring(0, 1999) + '…';
+				var discord = { content: content };
+				if (username)
+					discord.username = username;
+				return discord;
+
+			case 'teams':
+				// Teams workflows (Power Automate) accept Adaptive Cards
+				var body = [];
+				if (title)
+					body.push({ type: 'TextBlock', text: title, weight: 'Bolder', size: 'Medium', wrap: true });
+				body.push({ type: 'TextBlock', text: text, wrap: true });
+				return { type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', contentUrl: null, content: { $schema: 'http://adaptivecards.io/schemas/adaptive-card.json', type: 'AdaptiveCard', version: '1.4', body: body } }] };
+
+			case 'googlechat':
+				return { text: (title ? ('*' + title + '*\n') : '') + text };
+
+			case 'mattermost':
+				var mattermost = { text: (title ? ('#### ' + title + '\n') : '') + text };
+				if (username)
+					mattermost.username = username;
+				return mattermost;
+
+			default:
+				// Slack
+				var slack = { text: (title ? ('*' + title + '*\n') : '') + text };
+				if (username)
+					slack.username = username;
+				return slack;
+		}
+	};
+
+	exports.make = function(instance, config) {
+
+		var status = { sent: 0, errors: 0, error: '' };
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+
+			var fail = function(error) {
+				status.errors++;
+				status.error = error;
+				instance.status(status);
+				$.send('error', { error: error });
+			};
+
+			if (data == null || typeof(data) !== 'object')
+				data = { text: data == null ? '' : (data + '') };
+
+			var text = data.text == null ? '' : (data.text + '');
+			var title = data.title != null ? (data.title + '') : (cfg.title || '');
+			var url = data.url || cfg.url;
+
+			if (!text) {
+				fail('No text');
+				return;
+			}
+
+			var target;
+
+			try {
+				target = new URL(url);
+			} catch (e) {
+				fail('Invalid webhook URL');
+				return;
+			}
+
+			if (target.protocol !== 'https:' && target.protocol !== 'http:') {
+				fail('Invalid webhook URL');
+				return;
+			}
+
+			var body = Buffer.from(JSON.stringify(payload(data.service || cfg.service, title, text, data.username || cfg.username)), 'utf8');
+			var transport = require(target.protocol === 'http:' ? 'http' : 'https');
+			var done = false;
+
+			var finish = function(err, code, response) {
+
+				if (done)
+					return;
+
+				done = true;
+
+				if (err) {
+					fail(err.message || err.code || (err + ''));
+					return;
+				}
+
+				if (code >= 300) {
+					fail('HTTP ' + code + (response ? (': ' + response.substring(0, 200)) : ''));
+					return;
+				}
+
+				status.sent++;
+				status.error = '';
+				instance.status(status);
+				$.send('output', { service: data.service || cfg.service, status: code });
+			};
+
+			var req = transport.request(target, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': body.length }, timeout: +cfg.timeout || 15000 }, function(res) {
+				var response = '';
+				res.setEncoding('utf8');
+				res.on('data', chunk => response.length < 1000 && (response += chunk));
+				res.on('end', () => finish(null, res.statusCode, response));
+				res.on('error', finish);
+			});
+
+			req.on('timeout', () => req.destroy(new Error('Timeout')));
+			req.on('error', finish);
+			req.end(body);
+		};
+
+		instance.status(status);
+	};
+
+</script>
+
+<readme>
+The component sends a message to a chat channel through an incoming webhook:
+
+- __Slack__: Incoming Webhooks app
+- __Discord__: Channel settings → Integrations → Webhooks
+- __Microsoft Teams__: a workflow "Post to a channel when a webhook request is received"
+- __Google Chat__: Space → Apps & integrations → Webhooks
+- __Mattermost__: Integrations → Incoming Webhooks
+
+__Input__: the text as a string, or:
+
+```js
+{
+	text: String,
+	title: String, // optional, bold first line
+	username: String, // optional, Slack, Discord and Mattermost
+	url: String, // optional, another webhook URL
+	service: String // optional: slack, discord, teams, googlechat, mattermost
+}
+```
+
+__Output "Sent"__: `{ service: String, status: Number }`
+
+__Output "Error"__: `{ error: String }`
+
+The webhook URL is a secret: anybody with it can write to your channel. Keep it in a variable, e.g. `{slack_webhook}`.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.service" config="type:select;required:1;dirsource:slack|Slack,discord|Discord,teams|Microsoft Teams,googlechat|Google Chat,mattermost|Mattermost">Service</ui-component>
+			</div>
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.url" config="required:1;camouflage:1;monospace:1">Webhook URL</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.username">Username</ui-component>
+			</div>
+			<div class="col-md-5 m">
+				<ui-component name="input" path="?.title">Default title</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!ms">Timeout</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.sent | format(0) }}</b>Sent</div>
+				<div><b>{{ value.errors | format(0) }}</b>Errors</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

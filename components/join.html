@@ -1,0 +1,156 @@
+<script total>
+
+	exports.id = 'join';
+	exports.name = 'Join';
+	exports.group = 'Array';
+	exports.version = '1';
+	exports.icon = 'ti ti-compress';
+	exports.author = 'Total.js';
+	exports.config = { timeout: 30000 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'incomplete', name: 'Incomplete' }];
+
+	exports.make = function(instance, config) {
+
+		var groups = {};
+		var status = { pending: 0, joined: 0, incomplete: 0 };
+
+		var refresh = function() {
+			status.pending = Object.keys(groups).length;
+			instance.status(status, 500);
+		};
+
+		var finish = function(id, complete) {
+
+			var group = groups[id];
+			if (!group)
+				return;
+
+			delete groups[id];
+			group.timer && clearTimeout(group.timer);
+
+			var data;
+
+			if (complete) {
+				data = group.items;
+				status.joined++;
+			} else {
+				var items = [];
+				var missing = [];
+				for (let i = 0; i < group.count; i++) {
+					if (group.received[i])
+						items.push(group.items[i]);
+					else
+						missing.push(i);
+				}
+				data = { items: items, missing: missing, count: group.count };
+				status.incomplete++;
+			}
+
+			var msg = instance.newmessage(data);
+			for (let key in group.refs)
+				msg.refs[key] = group.refs[key];
+
+			refresh();
+			msg.send(complete ? 'output' : 'incomplete');
+		};
+
+		instance.message = function($) {
+
+			var split = $.repo.split;
+
+			// The message doesn't come from the "Split" component, so it's a group of one item
+			if (!split || !split.id || !(split.count > 0)) {
+				$.send('output', [$.data]);
+				return;
+			}
+
+			var group = groups[split.id];
+
+			if (!group) {
+				group = groups[split.id] = { count: split.count, items: new Array(split.count), received: new Array(split.count), done: 0, refs: {} };
+				if (config.timeout > 0)
+					group.timer = setTimeout(finish, config.timeout, split.id, false);
+			}
+
+			for (let key in $.refs) {
+				if (key !== 'pending')
+					group.refs[key] = $.refs[key];
+			}
+
+			if (!group.received[split.index]) {
+				group.received[split.index] = true;
+				group.done++;
+			}
+
+			group.items[split.index] = $.data;
+			$.destroy();
+
+			if (group.done >= group.count)
+				finish(split.id, true);
+			else
+				refresh();
+		};
+
+		instance.close = function() {
+			for (let id in groups)
+				groups[id].timer && clearTimeout(groups[id].timer);
+			groups = {};
+		};
+
+		refresh();
+	};
+
+</script>
+
+<readme>
+The component puts together the items separated by the __Split__ component, after they have been processed. The items keep the original order.
+
+```
+[Split] → [processing of every item] → [Join]
+```
+
+__Output__: an array with all items.
+
+__Output "Incomplete"__: when some items don't come within the timeout (e.g. a __Switch__ stopped them or an error happened):
+
+```js
+{
+	items: [Object], // the items which came, in the original order
+	missing: [Number], // indexes of the missing items
+	count: Number // the count of items from Split
+}
+```
+
+A message which doesn't come from __Split__ is sent next as an array with one item. Timeout `0` waits forever.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-3">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!ms">Timeout</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.pending | format(0) }}</b>Waiting groups</div>
+				<div><b>{{ value.joined | format(0) }}</b>Joined</div>
+				{{ if value.incomplete }}<div class="red"><b>{{ value.incomplete | format(0) }}</b>Incomplete</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

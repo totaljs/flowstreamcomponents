@@ -12,6 +12,18 @@
 		"readme": "This component creates similar functionality as Total.js Actions.\n\n## Payload\n\n```js\n{\n\tip: String, // optional, IP address\n\turl: String, // optional\n\tlanguage: String, // optional\n\tua: String, // optional, parsed user-agent\n\tuser: Object, // optional\n\theaders: { key: String }, // optional, request headers\n\tcookies: { key: String }, // optional, cookies\n\tpayload: {}, // optional, request payload\n\tquery: { key: String }, // optional\n\tparams: { key: String }, // optional\n\tfiles: [{ type: String, filename: String, path: String, ext: String, size: Number, width: Number, height: Number }] // optional\n}\n```\n\n## Custom scripting\n\n- supports `await`\n- supports Total.js global functions\n\n__Properties__:\n\n- `$.model {Object}` or `model` parsed payload\n- `$.query {Object}` parsed URL query arguments\n- `$.params {Object}` parsed URL params\n- `$.cookies {Object}` parsed cookies\n- `$.files [Object]` uploaded files\n- `$.user {Object}` user session (optional)\n- `$.headers {Object}` request headers\n- `$.ip {String}` IP address (optional)\n- `$.language {String}` optional\n- `$.ua {String}` parsed user agent (optional)\n- `$.url {String}` URL endpoint\n- `$.message {Object}` Flow message instance\n- `$.request {Object}` Flow message payload data\n\n__Methods__:\n\n- `$.invalid(error)` responds with an error and ends the action\n- `$.success([value])` responds with `{ success: true, value }` object and ends the action\n- `$.callback(value)` responds with `value` object and ends the action\n- `$.cancel()` ends the action without response\n- `$.audit(message, [type])` writes audit\n\n## Supported types\n\n- `string`\n- `number`\n- `boolean`\n- `date`\n- `object`\n- `email`\n- `phone`\n- `zip`\n- `base64`\n- `url`\n- `datauri`\n- `json`\n- `lower`\n- `upper`\n- `capitalize` all words\n- `capitalize2` only first word\n- `name` makes a name (capitalizes words and remove special characters)\n- `zip`\n- `uid`\n- `guid`\n- `color`\n- `icon`\n- `search` prepares string to a search string\n- `safestring` checks XSS and SQL Injections\n- `smallint`\n- `tinyint`\n- `{A|B|C}` enum type\n- `[type]` means array\n- `{ name:String, age:Number }` means nested object\n- `[ name:String, age:Number ]` means array with an object\n- `*something:type` is `required` field"
 	},
 	{
+		"id": "aggregate",
+		"group": "Stats",
+		"name": "Aggregate",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/aggregate.html",
+		"author": "Total.js",
+		"icon": "ti ti-chart-bar",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component collects numbers and sends their statistics every interval, e.g. the average temperature of every sensor per minute.\n\n__Input__: a number, or an object with the number in __Path__ (e.g. `temperature`). Values that are not numbers are ignored.\n\n__Output__:\n\n```js\n{\n\tfrom: Date,\n\tto: Date,\n\tcount: Number,\n\tsum: Number,\n\tavg: Number,\n\tmin: Number,\n\tmax: Number,\n\tfirst: Number,\n\tlast: Number\n}\n```\n\nWith __Group by__ (e.g. `sensor`) the statistics are separated:\n\n```js\n{\n\tfrom: Date,\n\tto: Date,\n\tgroups: {\n\t\t'kitchen': { count, sum, avg, min, max, first, last },\n\t\t'garden': { count, sum, avg, min, max, first, last }\n\t}\n}\n```\n\nThe __Send__ button sends the statistics immediately and starts a new interval. Without data the component sends nothing, unless __Send empty intervals__ is enabled."
+	},
+	{
 		"id": "aiagent",
 		"group": "AI",
 		"name": "AI Agent",
@@ -72,6 +84,18 @@
 		"readme": "This component must be used only with REST Route component. It reads a token from the request header and compares it with the token declared in the configuration."
 	},
 	{
+		"id": "cache",
+		"group": "Common",
+		"name": "Cache",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/cache.html",
+		"author": "Total.js",
+		"icon": "ti ti-history",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component remembers the results of a slow operation (an HTTP request, a database query, an AI prompt) and reuses them for the same input.\n\n1. Connect the __Miss__ output to the slow operation.\n2. Connect the result of the operation to the __Store__ input.\n3. Continue from the __Output__: it sends the remembered result, or the new result after it has been stored.\n\n```\n[Input] → [Cache] —Miss→ [HTTP Request] → [Cache: Store]\n              └——Output→ ...\n```\n\n- __Key__: the property used as the cache key, e.g. `id`. Empty means the whole message.\n- __TTL__: how long a result stays in the cache (seconds).\n- __Max items__: the oldest results are removed when the cache is full.\n\nThe __Clear__ button empties the cache. The cache lives in memory, so it's empty again after a restart."
+	},
+	{
 		"id": "tapicaptchaapi",
 		"group": "Total.js API Services",
 		"name": "Captcha",
@@ -94,6 +118,18 @@
 		"version": "1",
 		"kind": "trigger",
 		"readme": "The component catches errors of all other components in this Flow: errors thrown by the components and also unexpected exceptions.\n\n__Output__:\n\n```js\n{\n\terror: String, // the message of the error\n\tstack: String, // optional, for exceptions\n\tsource: String, // e.g. instance_message\n\tid: String, // ID of the instance that failed\n\tcomponent: String, // ID of the component that failed\n\tname: String, // name of the component that failed\n\tts: Date\n}\n```\n\n- __Components__: comma separated component IDs or instance IDs to watch. Leave it empty to catch everything.\n- __Limit__: the maximum number of errors per second. Other errors are only counted, so a broken loop can't block the Flow.\n\nErrors of the Catch components themselves are ignored. Use the output e.g. with __Email__ or __Telegram__ to know about problems."
+	},
+	{
+		"id": "chatnotify",
+		"group": "Services",
+		"name": "Chat notification",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/chatnotify.html",
+		"author": "Total.js",
+		"icon": "ti ti-bullhorn",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component sends a message to a chat channel through an incoming webhook:\n\n- __Slack__: Incoming Webhooks app\n- __Discord__: Channel settings → Integrations → Webhooks\n- __Microsoft Teams__: a workflow \"Post to a channel when a webhook request is received\"\n- __Google Chat__: Space → Apps & integrations → Webhooks\n- __Mattermost__: Integrations → Incoming Webhooks\n\n__Input__: the text as a string, or:\n\n```js\n{\n\ttext: String,\n\ttitle: String, // optional, bold first line\n\tusername: String, // optional, Slack, Discord and Mattermost\n\turl: String, // optional, another webhook URL\n\tservice: String // optional: slack, discord, teams, googlechat, mattermost\n}\n```\n\n__Output \"Sent\"__: `{ service: String, status: Number }`\n\n__Output \"Error\"__: `{ error: String }`\n\nThe webhook URL is a secret: anybody with it can write to your channel. Keep it in a variable, e.g. `{slack_webhook}`."
 	},
 	{
 		"id": "chatgpt",
@@ -480,6 +516,18 @@
 		"readme": "The component sends an email through your SMTP server.\n\n__Input__:\n\nA string is sent as the message body. An object can override the configuration:\n\n```js\n{\n\tto: 'petra@example.com', // String or [String], comma separated values are allowed\n\tcc: [String], // optional\n\tbcc: [String], // optional\n\treply: String, // optional, Reply-To address\n\tfrom: String, // optional, overrides the sender\n\tfromname: String, // optional\n\tsubject: String, // optional\n\thtml: String, // HTML body\n\ttext: String, // or a plain text body\n\tattachments: [{ filename: '/path/to/file.pdf', name: 'invoice.pdf' }] // optional\n}\n```\n\n__Output \"Sent\"__:\n\n```js\n{ to: [String], subject: String }\n```\n\n__Output \"Error\"__:\n\n```js\n{ error: String, to: [String], subject: String }\n```\n\nAll fields in the configuration support variables, e.g. `{smtp_password}`.\n\n- port `465` uses direct TLS (enable __Secure__)\n- port `587` uses STARTTLS"
 	},
 	{
+		"id": "imap",
+		"group": "Services",
+		"name": "Email receive",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/imap.html",
+		"author": "Total.js",
+		"icon": "ti ti-envelope",
+		"color": "",
+		"version": "1",
+		"kind": "trigger",
+		"readme": "The component receives new emails from a mailbox (IMAP). It reads every unread email once and sends it next.\n\n__Output__:\n\n```js\n{\n\tuid: Number,\n\tmessageid: String,\n\tdate: Date,\n\tfrom: { name: String, address: String },\n\tto: [{ name: String, address: String }],\n\tcc: [{ name: String, address: String }],\n\treplyto: { name: String, address: String },\n\tsubject: String,\n\ttext: String,\n\thtml: String,\n\tattachments: [{ filename: String, type: String, size: Number, data: String }] // \"data\" only with Attachments: Base64 or Buffer\n}\n```\n\n- New emails come immediately (IMAP IDLE), the __Interval__ (seconds) is a safety check.\n- __Mark as read__: recommended. Without it, unread emails are sent only once while the Flow runs, but again after a restart.\n- __Limit__: bigger emails (in MB) are skipped.\n- The password supports variables, e.g. `{imap_password}`. Gmail and Outlook need an app password.\n\nReply with the __Email__ component: `{ to: msg.from.address, subject: 'Re: ' + msg.subject, text: '...' }`."
+	},
+	{
 		"id": "end",
 		"group": "Common",
 		"name": "End",
@@ -754,6 +802,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "This component limits the number of requests per IP address. The component first tries to obtain the IP address from the `$.controller`. If that doesn't work, it tries to load the IP address from the payload."
+	},
+	{
+		"id": "join",
+		"group": "Array",
+		"name": "Join",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/join.html",
+		"author": "Total.js",
+		"icon": "ti ti-compress",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component puts together the items separated by the __Split__ component, after they have been processed. The items keep the original order.\n\n```\n[Split] → [processing of every item] → [Join]\n```\n\n__Output__: an array with all items.\n\n__Output \"Incomplete\"__: when some items don't come within the timeout (e.g. a __Switch__ stopped them or an error happened):\n\n```js\n{\n\titems: [Object], // the items which came, in the original order\n\tmissing: [Number], // indexes of the missing items\n\tcount: Number // the count of items from Split\n}\n```\n\nA message which doesn't come from __Split__ is sent next as an array with one item. Timeout `0` waits forever."
 	},
 	{
 		"id": "jsonschemavalidator",
@@ -1296,6 +1356,18 @@
 		"readme": "The component initializes QueryBuilder for the PostgreSQL database. So you can use the 'API Database` component. Each connection must be separated by an alias.\n\n__Usage in API Database__:\n\n- `tbl_user` is targeted to the `default/tbl_user` alias connection\n- `anotherserver/tbl_user` will use `anotherserver` alias connection"
 	},
 	{
+		"id": "ratelimit",
+		"group": "Security",
+		"name": "Rate limit",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/ratelimit.html",
+		"author": "Total.js",
+		"icon": "ti ti-traffic-light",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component limits how many messages one key can send in a period, e.g. 10 requests per minute for every user, customer or API key.\n\n- __Key__: the property with the key, e.g. `user.id` or `apikey`. Empty means the whole message.\n- __Count__: allowed messages in the period.\n- __Period__: in seconds. The period of a key starts with its first message.\n\n__Outputs__: the message continues unchanged to __Allowed__ or __Blocked__. A blocked message has `message.repo.ratelimit = { key: String, retry: Number }` with the seconds until the key is allowed again. Messages without the key are always blocked.\n\nThe __Reset__ button allows all keys again. Counters live in memory."
+	},
+	{
 		"id": "read",
 		"group": "Objects",
 		"name": "Read",
@@ -1543,9 +1615,21 @@
 		"author": "Total.js",
 		"icon": "ti ti-strikethrough",
 		"color": "",
+		"version": "2",
+		"kind": "",
+		"readme": "The component splits a message with an array of objects on the input into separate messages with individual objects on the output.\n\n__Input example__:\n\n```js\n[\n\t{\n\t\t\"email\": \"michal@totaljs.com\",\n\t\t\"date\": 20220202,\n\t\t\"name\": \"Michal Klacan\"\n\t},\n\t{\n\t\t\"email\": \"martin@totaljs.com\",\n\t\t\"date\": 20220204,\n\t\t\"name\": \"Martin Smola\"\n\t},\n\t{\n\t\t\"email\": \"peter@totaljs.com\",\n\t\t\"datum\": 20220210,\n\t\t\"name\": \"Peter Sirka\"\n\t}\n]\n```\n\n__Output example__:\n\n```js\n{\n\t\"email\": \"michal@totaljs.com\",\n\t\"date\": 20220202,\n\t\"name\": \"Michal Klacan\"\n}\n```\n\n```js\n{\n\t\"email\": \"martin@totaljs.com\",\n\t\"date\": 20220204,\n\t\"name\": \"Martin Smola\"\n}\n```\n\n```js\n{\n\t\"email\": \"peter@totaljs.com\",\n\t\"datum\": 20220210,\n\t\"name\": \"Peter Sirka\"\n}\n```\n\nEvery output message contains `message.repo.split = { id: String, index: Number, count: Number }`. The __Join__ component uses it to put the processed items together again."
+	},
+	{
+		"id": "spreadsheet",
+		"group": "Files",
+		"name": "Spreadsheet",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/spreadsheet.html",
+		"author": "Total.js",
+		"icon": "ti ti-table",
+		"color": "",
 		"version": "1",
 		"kind": "",
-		"readme": "The component splits a message with an array of objects on the input into separate messages with individual objects on the output.\n\n__Input example__:\n\n```js\n[\n\t{\n\t\t\"email\": \"michal@totaljs.com\",\n\t\t\"date\": 20220202,\n\t\t\"name\": \"Michal Klacan\"\n\t},\n\t{\n\t\t\"email\": \"martin@totaljs.com\",\n\t\t\"date\": 20220204,\n\t\t\"name\": \"Martin Smola\"\n\t},\n\t{\n\t\t\"email\": \"peter@totaljs.com\",\n\t\t\"datum\": 20220210,\n\t\t\"name\": \"Peter Sirka\"\n\t}\n]\n```\n\n__Output example__:\n\n```js\n{\n\t\"email\": \"michal@totaljs.com\",\n\t\"date\": 20220202,\n\t\"name\": \"Michal Klacan\"\n}\n```\n\n```js\n{\n\t\"email\": \"martin@totaljs.com\",\n\t\"date\": 20220204,\n\t\"name\": \"Martin Smola\"\n}\n```\n\n```js\n{\n\t\"email\": \"peter@totaljs.com\",\n\t\"datum\": 20220210,\n\t\"name\": \"Peter Sirka\"\n}\n```"
+		"readme": "The component creates an Excel (`.xlsx`) or CSV file from an array of objects, e.g. rows from a database.\n\n__Input__: an array of objects, or `{ items: [Object], filename: String, format: 'xlsx' }`.\n\n__Columns__: `key:Title` separated by comma, e.g. `name:Name, user.email:Email, total:Total`. Empty means all properties of the objects.\n\n__Output__:\n\n```js\n{\n\tformat: 'xlsx', // or csv\n\ttype: String, // content type\n\tname: String, // file name\n\trows: Number,\n\tsize: Number, // in bytes\n\tdata: Buffer, // or base64 String, not with the \"Save to a file\" output\n\tfilename: String // the absolute path, only with \"Save to a file\"\n}\n```\n\n__Excel__: numbers, booleans and dates keep their type, the header is bold and stays visible when scrolling.\n\n__CSV__: values are quoted when needed. __BOM__ helps Excel to open UTF-8 accents correctly. Texts starting with `=`, `+`, `-` or `@` get a `'` in front, so Excel doesn't run them as formulas.\n\n__Root directory__: with __Save to a file__, files can be written only inside this directory. Use it whenever the filename comes from outside.\n\nSend the file e.g. with the __Email__ component (`attachments`) or upload it with __S3 storage__."
 	},
 	{
 		"id": "tsql",
@@ -1870,6 +1954,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "By using this component, you can obtain the current weather by an address. It utilizes the [Total.js Weather API](https://docs.totaljs.com/totalapi/6c221003eo51c/#128f7001kc51d).\n\n__Input data:__\n\n```js\n// {String} address without diacritics\n'Banska Bystrica, Slovakia'\n```\n\n__Output data__:\n\n```js\n{\n\tname: 'Bratislava',\n\ttemperature: 22,\n\twind: 20.2,\n\thumidity: 65,\n\tpressure: 1018,\n\tcloud: 25,\n\tuv: 6,\n\tsky: 'Partly cloudy'\n}\n```"
+	},
+	{
+		"id": "webhook",
+		"group": "Triggers",
+		"name": "Webhook",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/webhook.html",
+		"author": "Total.js",
+		"icon": "ti ti-shield-check",
+		"color": "",
+		"version": "1",
+		"kind": "trigger",
+		"readme": "The component receives webhooks and checks their signature, so only the real sender can start the Flow. It answers `200 OK` immediately and `401` when the signature is wrong.\n\n__Providers__:\n\n- __GitHub__: `X-Hub-Signature-256`\n- __Stripe__: `Stripe-Signature` with the timestamp check\n- __Shopify__: `X-Shopify-Hmac-Sha256`\n- __Slack__: `X-Slack-Signature` with the timestamp check\n- __Token__: a shared token in a header, e.g. GitLab `X-Gitlab-Token`\n- __Custom__: HMAC of the body in your header (algorithm, hex/base64, optional prefix like `sha256=`)\n\n__Output \"Valid\"__:\n\n```js\n{\n\tbody: Object, // parsed JSON, form data or text\n\theaders: Object,\n\tquery: Object,\n\tip: String,\n\turl: String\n}\n```\n\n__Output \"Invalid\"__: `{ error: String, ip: String, url: String, headers: Object }`\n\n- The secret supports variables, e.g. `{stripe_webhook_secret}`.\n- __Tolerance__: the maximum age of the timestamp in seconds (Stripe and Slack), against repeated old requests.\n- __Limit__: the maximum size of the body in kB.\n- The URL can contain `#`, it's replaced with the ID of the Flow."
 	},
 	{
 		"id": "twebsocketroute",
