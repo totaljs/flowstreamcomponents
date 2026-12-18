@@ -1,0 +1,259 @@
+<script total>
+
+	exports.id = 'approval';
+	exports.name = 'Approval';
+	exports.group = 'Flow';
+	exports.version = '1';
+	exports.icon = 'ti ti-check-square';
+	exports.author = 'Total.js';
+	exports.config = { baseurl: '', url: '/approval/', title: 'Approval', timeout: 86400 };
+	exports.inputs = [{ id: 'input', name: 'Input' }, { id: 'decision', name: 'Decision' }];
+	exports.outputs = [{ id: 'request', name: 'Request' }, { id: 'approved', name: 'Approved' }, { id: 'rejected', name: 'Rejected' }, { id: 'timeout', name: 'Timeout' }];
+
+	const Crypto = require('crypto');
+
+	var escape = function(value) {
+		return (value == null ? '' : (value + '')).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+	};
+
+	var page = function(title, text, form) {
+		return '<!DOCTYPE html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="robots" content="noindex" /><title>' + escape(title) + '</title><style>body{font-family:system-ui,-apple-system,Segoe UI,Arial,sans-serif;background:#f5f5f5;color:#222;margin:0;padding:40px 20px}main{max-width:520px;margin:0 auto;background:#fff;border-radius:8px;padding:30px;box-shadow:0 1px 3px rgba(0,0,0,.1)}h1{font-size:20px;margin:0 0 15px}p{line-height:1.5;white-space:pre-wrap;word-break:break-word}form{display:flex;gap:10px;margin-top:25px}button{flex:1;font-size:16px;padding:12px;border:0;border-radius:6px;cursor:pointer;color:#fff}button:focus-visible{outline:3px solid #222;outline-offset:2px}.yes{background:#1a7f37}.no{background:#b42318}</style></head><body><main><h1>' + escape(title) + '</h1><p>' + escape(text) + '</p>' + (form || '') + '</main></body></html>';
+	};
+
+	exports.make = function(instance, config) {
+
+		var pending = new Map();
+		var routes = [];
+		var status = { pending: 0, approved: 0, rejected: 0, timeout: 0 };
+
+		var refresh = function() {
+			status.pending = pending.size;
+			instance.status(status, 500);
+		};
+
+		// Ends the waiting message, "decision" is true, false or null (timeout)
+		var decide = function(token, decision, by) {
+
+			var item = pending.get(token);
+			if (!item)
+				return false;
+
+			pending.delete(token);
+			clearTimeout(item.timer);
+
+			var output = decision === true ? 'approved' : decision === false ? 'rejected' : 'timeout';
+			status[output]++;
+			refresh();
+
+			item.$.repo.approval = { token: token, decision: output, by: by || '', ts: new Date() };
+			item.$.send(output, item.data);
+			return true;
+		};
+
+		var base = function() {
+			var cfg = instance.replace(config);
+			return { url: (cfg.url || '/approval/').replace(/#/g, instance.main.id), cfg: cfg };
+		};
+
+		var reply = function(ctrl, code, html) {
+			if (F.is5) {
+				ctrl.response.status = code;
+				ctrl.response.headers['cache-control'] = 'no-store';
+				ctrl.html(html);
+			} else {
+				ctrl.status = code;
+				ctrl.content(html, 'text/html', { 'cache-control': 'no-store' });
+			}
+		};
+
+		var token = function(ctrl) {
+			var value = F.is5 ? ctrl.params.token : ctrl.req.split[ctrl.req.split.length - 1];
+			return typeof(value) === 'string' && (/^[a-f0-9]{64}$/).test(value) ? value : '';
+		};
+
+		// GET only shows the question: email scanners open links, they must not decide anything
+		var show = function($) {
+			var ctrl = F.is5 ? $ : this;
+			var cfg = instance.replace(config);
+			var item = pending.get(token(ctrl));
+			if (!item) {
+				reply(ctrl, 404, page(cfg.title, 'This request has already been decided or has expired.'));
+				return;
+			}
+			reply(ctrl, 200, page(item.title, item.text, '<form method="POST"><button class="yes" name="decision" value="approve" type="submit">Approve</button><button class="no" name="decision" value="reject" type="submit">Reject</button></form>'));
+		};
+
+		var save = function($) {
+			var ctrl = F.is5 ? $ : this;
+			var cfg = instance.replace(config);
+			var key = token(ctrl);
+			var body = ctrl.body || {};
+			var value = body.decision;
+			if (value !== 'approve' && value !== 'reject') {
+				reply(ctrl, 400, page(cfg.title, 'Invalid decision.'));
+				return;
+			}
+			var item = pending.get(key);
+			if (!item || !decide(key, value === 'approve', 'web:' + ctrl.ip)) {
+				reply(ctrl, 404, page(cfg.title, 'This request has already been decided or has expired.'));
+				return;
+			}
+			reply(ctrl, 200, page(item.title, value === 'approve' ? 'Approved. Thank you.' : 'Rejected. Thank you.'));
+		};
+
+		instance.message = function($) {
+
+			if ($.input === 'decision') {
+
+				// "approve:TOKEN", "reject:TOKEN" (e.g. Telegram buttons) or { token, approved }
+				var data = $.data;
+				var key;
+				var decision;
+
+				if (typeof(data) === 'string') {
+					var index = data.indexOf(':');
+					key = data.substring(index + 1).trim();
+					decision = data.substring(0, index) === 'approve' ? true : data.substring(0, index) === 'reject' ? false : undefined;
+				} else if (data && typeof(data) === 'object') {
+					key = data.token;
+					decision = data.approved === true ? true : data.approved === false ? false : undefined;
+				}
+
+				$.destroy();
+
+				if (decision !== undefined && typeof(key) === 'string')
+					decide(key, decision, data && data.by ? (data.by + '') : 'decision');
+
+				return;
+			}
+
+			var info = base();
+			var cfg = info.cfg;
+			var key = Crypto.randomBytes(32).toString('hex');
+			var seconds = +cfg.timeout > 0 ? +cfg.timeout : 86400;
+			var data = $.data;
+
+			var item = {};
+			item.$ = $;
+			item.data = data;
+			item.title = data && typeof(data) === 'object' && data.title ? (data.title + '') : cfg.title;
+			item.text = data && typeof(data) === 'object' ? (data.text != null ? (data.text + '') : JSON.stringify(data, null, '  ')) : (data + '');
+			item.timer = setTimeout(decide, seconds * 1000, key, null);
+
+			pending.set(key, item);
+			refresh();
+
+			var link = (cfg.baseurl || '').replace(/\/+$/, '') + info.url + key + '/';
+
+			// The message waits here, a new one asks for the decision
+			instance.send('request', { token: key, url: link, approve: 'approve:' + key, reject: 'reject:' + key, title: item.title, text: item.text, expire: new Date(Date.now() + seconds * 1000) });
+		};
+
+		instance.configure = function() {
+
+			for (let route of routes)
+				route.remove();
+
+			routes = [];
+
+			var url = base().url;
+			if (!url.endsWith('/'))
+				url += '/';
+
+			if (F.is5) {
+				routes.push(ROUTE('GET ' + url + '{token}/', show));
+				routes.push(ROUTE('POST ' + url + '{token}/ <1MB', save));
+			} else {
+				routes.push(ROUTE('GET ' + url + '{token}/', show));
+				routes.push(ROUTE('POST ' + url + '{token}/', save, ['urlencoded']));
+			}
+		};
+
+		instance.close = function() {
+			for (let route of routes)
+				route.remove();
+			routes = [];
+			for (let [, item] of pending) {
+				clearTimeout(item.timer);
+				item.$.destroy();
+			}
+			pending.clear();
+		};
+
+		instance.configure();
+		refresh();
+	};
+
+</script>
+
+<readme>
+The component stops a message until a person approves or rejects it, e.g. a refund, a big order or a publication.
+
+1. A message comes to the __Input__ and waits.
+2. The __Request__ output sends a link and two codes. Send them to the person, e.g. with __Email__, __Telegram__ or __Chat notification__:
+
+```js
+{
+	token: String,
+	url: 'https://flow.example.com/approval/TOKEN/', // a page with Approve and Reject buttons
+	approve: 'approve:TOKEN', // for buttons, e.g. Telegram callback_data
+	reject: 'reject:TOKEN',
+	title: String,
+	text: String,
+	expire: Date
+}
+```
+
+3. The original message continues to __Approved__, __Rejected__ or, after the timeout, to __Timeout__. It contains `message.repo.approval = { token, decision, by, ts }`.
+
+__Input data__: `{ title: String, text: String, ... }` shows the title and the text on the page, any other data is shown as JSON.
+
+__Decision input__: decisions from other channels, e.g. Telegram buttons through __Telegram receive__ (`callback_query`): the text `approve:TOKEN` / `reject:TOKEN`, or `{ token: String, approved: Boolean, by: String }`.
+
+- The link opens a page with buttons. Opening the link never decides anything, because email programs open links to check them.
+- Every request has its own secret token and can be decided only once.
+- __Public address__: the address of this Flow on the internet, e.g. `https://flow.example.com`.
+- Waiting messages live in memory: a restart of the Flow forgets them.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-7 m">
+				<ui-component name="input" path="?.baseurl" config="monospace:1;placeholder:https://flow.example.com">Public address</ui-component>
+			</div>
+			<div class="col-md-5 m">
+				<ui-component name="input" path="?.url" config="monospace:1;required:1">URL path</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-7 m">
+				<ui-component name="input" path="?.title" config="required:1">Default title</ui-component>
+			</div>
+			<div class="col-md-5 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!s;required:1">Timeout</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.pending | format(0) }}</b>Waiting</div>
+				<div><b>{{ value.approved | format(0) }}</b>Approved</div>
+				<div><b>{{ value.rejected | format(0) }}</b>Rejected</div>
+				{{ if value.timeout }}<div><b>{{ value.timeout | format(0) }}</b>Timeout</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

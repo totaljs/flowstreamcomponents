@@ -1,0 +1,158 @@
+<script total>
+
+	exports.id = 'filereader';
+	exports.name = 'File reader';
+	exports.group = 'Files';
+	exports.version = '1';
+	exports.icon = 'ti ti-file-import';
+	exports.author = 'Total.js';
+	exports.config = { filename: '', type: 'text', root: '', limit: 10 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+
+	const Fs = require('fs');
+	const Path = require('path');
+
+	exports.make = function(instance, config) {
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+			var filename = data && typeof(data) === 'object' && !(data instanceof Buffer) ? data.filename : typeof(data) === 'string' ? data : '';
+			var type = data && typeof(data) === 'object' && data.type ? data.type : cfg.type;
+
+			if (!filename || typeof(filename) !== 'string')
+				filename = cfg.filename;
+
+			if (!filename) {
+				$.send('error', { error: 'No filename' });
+				return;
+			}
+
+			var root = cfg.root ? Path.resolve(cfg.root) : '';
+			var path = root ? Path.resolve(root, filename) : Path.resolve(filename);
+
+			// With a root directory, files outside of it can't be read (e.g. "../../etc/passwd")
+			if (root && path !== root && !path.startsWith(root + Path.sep)) {
+				$.send('error', { error: 'Access denied', filename: filename });
+				return;
+			}
+
+			Fs.stat(path, function(err, stats) {
+
+				if (err || !stats.isFile()) {
+					$.send('error', { error: 'File not found', filename: filename });
+					return;
+				}
+
+				var limit = (+cfg.limit || 10) * 1024 * 1024;
+				if (stats.size > limit) {
+					$.send('error', { error: 'File is too large', filename: filename, size: stats.size });
+					return;
+				}
+
+				Fs.readFile(path, function(err, buffer) {
+
+					if (err) {
+						$.send('error', { error: err.message, filename: filename });
+						return;
+					}
+
+					var output = {};
+					output.filename = path;
+					output.name = Path.basename(path);
+					output.size = stats.size;
+					output.modified = stats.mtime;
+
+					try {
+						switch (type) {
+							case 'json':
+								output.data = JSON.parse(buffer.toString('utf8'));
+								break;
+							case 'base64':
+								output.data = buffer.toString('base64');
+								break;
+							case 'buffer':
+								output.data = buffer;
+								break;
+							case 'lines':
+								output.data = buffer.toString('utf8').split(/\r?\n/);
+								if (output.data.length && !output.data[output.data.length - 1])
+									output.data.pop();
+								break;
+							default:
+								output.data = buffer.toString('utf8');
+								break;
+						}
+					} catch (e) {
+						$.send('error', { error: 'Invalid JSON', filename: filename });
+						return;
+					}
+
+					$.send('output', output);
+				});
+			});
+		};
+
+	};
+
+</script>
+
+<readme>
+The component reads a file and sends its content next. The file stays where it is.
+
+__Input__:
+
+- a string with the filename, or
+- `{ filename: String, type: String }`, or
+- anything else, then the component reads the configured filename
+
+__Output__:
+
+```js
+{
+	filename: String, // absolute path
+	name: String,
+	size: Number, // in bytes
+	modified: Date,
+	data: String // or Object, Array, Buffer according to the type
+}
+```
+
+__Types__: `text`, `json` (parsed), `lines` (array of lines), `base64`, `buffer`.
+
+- __Root directory__: when it's set, only files inside this directory can be read. Use it whenever the filename comes from outside (e.g. from an HTTP request).
+- __Limit__: the maximum size of the file in MB.
+
+__Error output__: `{ error: String, filename: String }`
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.filename" config="monospace:1;placeholder:/data/file.json">Filename</ui-component>
+				<div class="help">Used when the message doesn't contain a filename</div>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.type" config="type:select;required:1;dirsource:text|Text,json|JSON,lines|Lines,base64|Base64,buffer|Buffer">Type</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.root" config="monospace:1;placeholder:/data/">Root directory</ui-component>
+				<div class="help">Optional, files outside of it are refused</div>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.limit" config="type:number;format:;ricon:!MB">Limit</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+</body>

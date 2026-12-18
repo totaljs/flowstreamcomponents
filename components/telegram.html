@@ -1,0 +1,171 @@
+<script total>
+
+	exports.id = 'telegram';
+	exports.name = 'Telegram';
+	exports.group = 'Services';
+	exports.version = '1';
+	exports.icon = 'ti ti-telegram';
+	exports.author = 'Total.js';
+	exports.config = { token: '', chatid: '', parse: '', silent: false, preview: true, api: 'https://api.telegram.org' };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Sent' }, { id: 'error', name: 'Error' }];
+
+	// Total.js 5 returns the body of HTTP errors as the error, Total.js 4 the status text
+	var errormessage = function(err, response, token) {
+		var text = err ? (err.message || (err + '')) : '';
+		if (text && text[0] === '{') {
+			try {
+				var json = JSON.parse(text);
+				if (json.description)
+					return json.description;
+			} catch (e) {}
+		}
+		if (!text)
+			return response && response.description ? response.description : 'Telegram error';
+		return token ? text.split(token).join('***') : text;
+	};
+
+	exports.make = function(instance, config) {
+
+		var status = { sent: 0, errors: 0, error: '' };
+
+		var fail = function($, err) {
+			status.errors++;
+			status.error = err;
+			instance.status(status);
+			$.send('error', { error: err });
+		};
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+
+			if (data == null || typeof(data) !== 'object')
+				data = { text: data == null ? '' : (data + '') };
+
+			if (!cfg.token) {
+				fail($, 'No bot token');
+				return;
+			}
+
+			var method = data.method || 'sendMessage';
+
+			if (!(/^[a-zA-Z]{3,40}$/).test(method)) {
+				fail($, 'Invalid method');
+				return;
+			}
+
+			var payload = {};
+
+			for (let key in data) {
+				if (key !== 'method' && key !== 'chatid' && key !== 'parse' && key !== 'silent')
+					payload[key] = data[key];
+			}
+
+			payload.chat_id = data.chat_id || data.chatid || cfg.chatid;
+
+			if (!payload.chat_id) {
+				fail($, 'No chat ID');
+				return;
+			}
+
+			var parse = data.parse !== undefined ? data.parse : cfg.parse;
+			if (parse && payload.parse_mode === undefined)
+				payload.parse_mode = parse;
+
+			if ((data.silent !== undefined ? data.silent : cfg.silent) && payload.disable_notification === undefined)
+				payload.disable_notification = true;
+
+			if (method === 'sendMessage') {
+				if (!payload.text) {
+					fail($, 'No text');
+					return;
+				}
+				if (!cfg.preview && payload.link_preview_options === undefined)
+					payload.link_preview_options = { is_disabled: true };
+			}
+
+			var url = (cfg.api || 'https://api.telegram.org').replace(/\/+$/, '') + '/bot' + cfg.token + '/' + method;
+
+			RESTBuilder.POST(url, payload).timeout(20000).callback(function(err, response) {
+
+				if (err || !response || !response.ok) {
+					fail($, errormessage(err, response, cfg.token));
+					return;
+				}
+
+				status.sent++;
+				status.error = '';
+				instance.status(status);
+				$.send('output', response.result);
+			});
+		};
+
+		instance.status(status);
+	};
+
+</script>
+
+<readme>
+The component sends messages through a Telegram bot. Create the bot with [@BotFather](https://t.me/BotFather) and copy its token.
+
+__Input__:
+
+A string is sent as a text message to the configured chat. An object can call any method of the [Telegram Bot API](https://core.telegram.org/bots/api):
+
+```js
+{
+	text: 'Hello', // message text
+	chatid: '123456789', // optional, overrides the configured chat
+	parse: 'HTML', // optional: HTML, MarkdownV2
+	silent: true, // optional, without notification sound
+	method: 'sendMessage' // optional, e.g. sendPhoto, sendDocument, sendLocation
+	// + any other parameter of the method (photo, caption, reply_markup...)
+}
+```
+
+__Output "Sent"__: the `result` object returned by Telegram.
+
+__Output "Error"__: `{ error: String }`
+
+The chat ID of a user, group or channel can be read with the __Telegram receive__ component. For channels you can also use `@channelname`.
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.token" config="required:1;camouflage:1;monospace:1" class="m">Bot token</ui-component>
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.chatid" config="monospace:1">Default chat ID</ui-component>
+			</div>
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.parse" config="type:select;dirsource:|Plain text,HTML|HTML,MarkdownV2|MarkdownV2">Text format</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.silent" config="type:checkbox">Send without notification sound</ui-component>
+		<ui-component name="input" path="?.preview" config="type:checkbox" class="m">Show link previews</ui-component>
+		<ui-component name="input" path="?.api" config="monospace:1;required:1">API address</ui-component>
+		<div class="help">Change it only for a local Bot API server.</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.sent | format(0) }}</b>Sent</div>
+				<div><b>{{ value.errors | format(0) }}</b>Errors</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

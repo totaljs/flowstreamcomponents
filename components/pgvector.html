@@ -1,0 +1,283 @@
+<script total>
+
+	exports.id = 'pgvector';
+	exports.name = 'pgvector';
+	exports.group = 'AI';
+	exports.version = '1';
+	exports.icon = 'ti ti-database';
+	exports.author = 'Total.js';
+	exports.config = { connection: '', table: 'documents', dimensions: 1536, operation: 'search', limit: 5, minscore: 0 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+	exports.npm = ['pg'];
+	exports.POOLS = {};
+
+	var tovector = function(value, dimensions) {
+		if (!(value instanceof Array) || value.length !== dimensions || value.some(n => typeof(n) !== 'number' || !isFinite(n)))
+			return null;
+		return '[' + value.join(',') + ']';
+	};
+
+	exports.make = function(instance, config) {
+
+		const { Pool } = require('pg');
+
+		var conn = null;
+		var ready = {};
+		var status = { stored: 0, searches: 0, error: '' };
+
+		var release = function() {
+			if (!conn)
+				return;
+			conn.count--;
+			if (!conn.count) {
+				conn.pool.end().catch(NOOP);
+				delete exports.POOLS[conn.string];
+			}
+			conn = null;
+		};
+
+		var fail = function($, error) {
+			status.error = error;
+			instance.status(status, 500);
+			$.send('error', { error: error });
+		};
+
+		// Creates the extension, the table and the index once
+		var prepare = function(cfg, callback) {
+
+			var key = cfg.table + '/' + cfg.dimensions;
+
+			if (ready[key]) {
+				callback(null);
+				return;
+			}
+
+			var table = '"' + cfg.table + '"';
+			var index = '"' + cfg.table + '_embedding_idx"';
+
+			conn.pool.query('CREATE EXTENSION IF NOT EXISTS vector').catch(NOOP).then(function() {
+				return conn.pool.query('CREATE TABLE IF NOT EXISTS ' + table + ' (id TEXT PRIMARY KEY, content TEXT, metadata JSONB NOT NULL DEFAULT \'{}\', embedding VECTOR(' + cfg.dimensions + ') NOT NULL, updated TIMESTAMPTZ NOT NULL DEFAULT NOW())');
+			}).then(function() {
+				// HNSW indexes support at most 2000 dimensions
+				return cfg.dimensions <= 2000 ? conn.pool.query('CREATE INDEX IF NOT EXISTS ' + index + ' ON ' + table + ' USING hnsw (embedding vector_cosine_ops)') : null;
+			}).then(function() {
+				ready[key] = true;
+				callback(null);
+			}).catch(err => callback(err));
+		};
+
+		instance.configure = function() {
+
+			var string = instance.replace(config.connection || '');
+
+			if (conn && conn.string === string)
+				return;
+
+			release();
+			ready = {};
+
+			if (!string)
+				return;
+
+			conn = exports.POOLS[string];
+
+			if (conn)
+				conn.count++;
+			else {
+				conn = exports.POOLS[string] = { string: string, count: 1, pool: new Pool({ connectionString: string, max: 5 }) };
+				conn.pool.on('error', err => instance.throw(err.message));
+			}
+		};
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data && typeof($.data) === 'object' ? $.data : {};
+			var operation = data.operation || cfg.operation;
+
+			cfg.dimensions = +cfg.dimensions || 1536;
+
+			if (!conn) {
+				fail($, 'No connection');
+				return;
+			}
+
+			if (!(/^[a-z_][a-z0-9_]{0,50}$/).test(cfg.table || '')) {
+				fail($, 'Invalid table name');
+				return;
+			}
+
+			prepare(cfg, function(err) {
+
+				if (err) {
+					fail($, err.message);
+					return;
+				}
+
+				var table = '"' + cfg.table + '"';
+
+				switch (operation) {
+
+					case 'store':
+
+						var items = $.data instanceof Array ? $.data : data.items instanceof Array ? data.items : [data];
+						var values = [];
+						var params = [];
+
+						for (let item of items) {
+							let vector = tovector(item && item.embedding, cfg.dimensions);
+							if (!item || item.id == null || item.id === '' || !vector) {
+								fail($, 'Every item needs "id" and "embedding" with ' + cfg.dimensions + ' numbers');
+								return;
+							}
+							let n = params.length;
+							values.push('($' + (n + 1) + ', $' + (n + 2) + ', $' + (n + 3) + '::jsonb, $' + (n + 4) + '::vector, NOW())');
+							params.push(item.id + '', item.content == null ? null : (item.content + ''), JSON.stringify(item.metadata && typeof(item.metadata) === 'object' ? item.metadata : {}), vector);
+						}
+
+						conn.pool.query('INSERT INTO ' + table + ' (id, content, metadata, embedding, updated) VALUES ' + values.join(', ') + ' ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, metadata = EXCLUDED.metadata, embedding = EXCLUDED.embedding, updated = NOW()', params).then(function(response) {
+							status.stored += items.length;
+							status.error = '';
+							instance.status(status, 500);
+							$.send('output', { operation: 'store', count: response.rowCount });
+						}).catch(err => fail($, err.message));
+						return;
+
+					case 'search':
+
+						var vector = tovector(data.embedding, cfg.dimensions);
+						if (!vector) {
+							fail($, 'The search needs "embedding" with ' + cfg.dimensions + ' numbers');
+							return;
+						}
+
+						var limit = Math.min(Math.max(+(data.limit || cfg.limit) || 5, 1), 100);
+						var where = [];
+						var args = [vector, limit];
+
+						if (data.filter && typeof(data.filter) === 'object') {
+							args.push(JSON.stringify(data.filter));
+							where.push('metadata @> $' + args.length + '::jsonb');
+						}
+
+						var minscore = +(data.minscore != null ? data.minscore : cfg.minscore) || 0;
+						if (minscore > 0) {
+							args.push(1 - minscore);
+							where.push('(embedding <=> $1::vector) <= $' + args.length);
+						}
+
+						conn.pool.query('SELECT id, content, metadata, 1 - (embedding <=> $1::vector) AS score FROM ' + table + (where.length ? (' WHERE ' + where.join(' AND ')) : '') + ' ORDER BY embedding <=> $1::vector LIMIT $2', args).then(function(response) {
+							status.searches++;
+							status.error = '';
+							instance.status(status, 500);
+							$.send('output', response.rows.map(row => ({ id: row.id, content: row.content, metadata: row.metadata, score: Math.round(row.score * 10000) / 10000 })));
+						}).catch(err => fail($, err.message));
+						return;
+
+					case 'delete':
+
+						var ids = (data.id instanceof Array ? data.id : [data.id]).filter(id => id != null && id !== '').map(id => id + '');
+						if (!ids.length) {
+							fail($, 'No id');
+							return;
+						}
+
+						conn.pool.query('DELETE FROM ' + table + ' WHERE id = ANY($1)', [ids]).then(function(response) {
+							$.send('output', { operation: 'delete', count: response.rowCount });
+						}).catch(err => fail($, err.message));
+						return;
+
+					default:
+						fail($, 'Unsupported operation');
+						return;
+				}
+			});
+		};
+
+		instance.close = release;
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component stores embeddings in PostgreSQL with the [pgvector](https://github.com/pgvector/pgvector) extension and searches texts by meaning. Together with __Embeddings__ and __AI Agent__ the AI can answer with your own documents (RAG).
+
+```
+Store:  [document] → [Embeddings] → [pgvector: store]
+Search: [question] → [Embeddings] → [pgvector: search] → [AI Agent]
+```
+
+The component creates the table and the index when they don't exist. The extension must be available in PostgreSQL (e.g. the Docker image `pgvector/pgvector`).
+
+### Store
+
+```js
+{ id: 'doc-1', content: 'Text', metadata: { lang: 'es' }, embedding: [Number] } // or an array of these
+```
+
+An existing `id` is updated. Output: `{ operation: 'store', count: Number }`
+
+### Search
+
+```js
+{ embedding: [Number], limit: 5, filter: { lang: 'es' }, minscore: 0.5 }
+```
+
+Output: `[{ id, content, metadata, score }]`, the most similar first. `score` is the cosine similarity: 1 is the same meaning. `filter` keeps only rows whose metadata contain these values.
+
+### Delete
+
+```js
+{ operation: 'delete', id: 'doc-1' } // or an array of IDs
+```
+
+The message can choose the operation with `operation`. __Dimensions__ must match the embedding model (e.g. 1536 for `text-embedding-3-small`, 768 for `nomic-embed-text`, 1024 for `bge-m3`).
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.connection" config="required:1;camouflage:1;monospace:1" class="m">Connection string</ui-component>
+		<div class="help m">e.g. <code>postgresql://user:password@localhost:5432/dbname</code></div>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.table" config="required:1;monospace:1">Table</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.dimensions" config="type:number;format:;required:1">Dimensions</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.operation" config="type:select;required:1;dirsource:search|Search,store|Store,delete|Delete">Operation</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.limit" config="type:number;format:">Results</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.minscore" config="type:number">Minimum score</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.stored | format(0) }}</b>Stored</div>
+				<div><b>{{ value.searches | format(0) }}</b>Searches</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

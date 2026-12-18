@@ -1,0 +1,266 @@
+<script total>
+
+	exports.id = 'webhook';
+	exports.name = 'Webhook';
+	exports.group = 'Triggers';
+	exports.version = '1';
+	exports.icon = 'ti ti-shield-check';
+	exports.author = 'Total.js';
+	exports.config = { url: '/webhook/', provider: 'github', secret: '', header: 'x-signature', algorithm: 'sha256', encoding: 'hex', prefix: '', tolerance: 300, limit: 1024 };
+	exports.outputs = [{ id: 'output', name: 'Valid' }, { id: 'invalid', name: 'Invalid' }];
+	exports.kind = 'trigger';
+
+	const Crypto = require('crypto');
+
+	var hmac = function(algorithm, secret, data, encoding) {
+		return Crypto.createHmac(algorithm, secret).update(data).digest(encoding);
+	};
+
+	// Compares two strings in a constant time
+	var equal = function(a, b) {
+		if (typeof(a) !== 'string' || typeof(b) !== 'string')
+			return false;
+		var x = Buffer.from(a);
+		var y = Buffer.from(b);
+		return x.length === y.length && Crypto.timingSafeEqual(x, y);
+	};
+
+	// Returns an empty string for a valid signature, otherwise the reason
+	var verify = exports.verify = function(cfg, headers, body, now) {
+
+		var secret = cfg.secret;
+		var tolerance = +cfg.tolerance || 300;
+
+		if (!secret)
+			return 'No secret';
+
+		now = Math.floor((now || Date.now()) / 1000);
+
+		switch (cfg.provider) {
+
+			case 'github':
+				// X-Hub-Signature-256: sha256=<hex>
+				return equal(headers['x-hub-signature-256'], 'sha256=' + hmac('sha256', secret, body, 'hex')) ? '' : 'Invalid signature';
+
+			case 'shopify':
+				// X-Shopify-Hmac-Sha256: <base64>
+				return equal(headers['x-shopify-hmac-sha256'], hmac('sha256', secret, body, 'base64')) ? '' : 'Invalid signature';
+
+			case 'stripe':
+				// Stripe-Signature: t=<timestamp>,v1=<hex>,v1=<hex>
+				var header = headers['stripe-signature'] || '';
+				var timestamp = 0;
+				var signatures = [];
+				for (let part of header.split(',')) {
+					let index = part.indexOf('=');
+					let key = part.substring(0, index).trim();
+					let value = part.substring(index + 1).trim();
+					if (key === 't')
+						timestamp = +value;
+					else if (key === 'v1')
+						signatures.push(value);
+				}
+				if (!timestamp || !signatures.length)
+					return 'Invalid signature';
+				if (Math.abs(now - timestamp) > tolerance)
+					return 'Expired timestamp';
+				var expected = hmac('sha256', secret, Buffer.concat([Buffer.from(timestamp + '.'), body]), 'hex');
+				return signatures.some(value => equal(value, expected)) ? '' : 'Invalid signature';
+
+			case 'slack':
+				// X-Slack-Signature: v0=<hex>, X-Slack-Request-Timestamp: <timestamp>
+				var ts = +headers['x-slack-request-timestamp'];
+				if (!ts)
+					return 'Invalid signature';
+				if (Math.abs(now - ts) > tolerance)
+					return 'Expired timestamp';
+				return equal(headers['x-slack-signature'], 'v0=' + hmac('sha256', secret, Buffer.concat([Buffer.from('v0:' + ts + ':'), body]), 'hex')) ? '' : 'Invalid signature';
+
+			case 'token':
+				// A shared token in a header, e.g. GitLab: X-Gitlab-Token
+				return equal(headers[(cfg.header || '').toLowerCase()], secret) ? '' : 'Invalid token';
+
+			default:
+				var algorithm = ['sha1', 'sha256', 'sha512'].includes(cfg.algorithm) ? cfg.algorithm : 'sha256';
+				var encoding = cfg.encoding === 'base64' ? 'base64' : 'hex';
+				return equal(headers[(cfg.header || '').toLowerCase()], (cfg.prefix || '') + hmac(algorithm, secret, body, encoding)) ? '' : 'Invalid signature';
+		}
+	};
+
+	exports.make = function(instance, config) {
+
+		var route = null;
+		var status = { valid: 0, invalid: 0, error: '' };
+
+		var reply = function(ctrl, code, text) {
+			if (F.is5) {
+				ctrl.response.status = code;
+				ctrl.text(text);
+			} else {
+				ctrl.status = code;
+				ctrl.plain(text);
+			}
+		};
+
+		var action = function($) {
+
+			var ctrl = F.is5 ? $ : this;
+			var cfg = instance.replace(config);
+			var raw = F.is5 ? ctrl.payload : (ctrl.req.bodydata || ctrl.req.buffer_data);
+
+			if (!(raw instanceof Buffer))
+				raw = Buffer.from(raw ? (typeof(raw) === 'string' ? raw : (raw + '')) : '', 'utf8');
+
+			var reason = verify(cfg, ctrl.headers, raw);
+
+			if (reason) {
+				status.invalid++;
+				status.error = reason;
+				instance.status(status);
+				reply(ctrl, 401, 'Unauthorized');
+				instance.send('invalid', { error: reason, ip: ctrl.ip, url: ctrl.url, headers: ctrl.headers });
+				return;
+			}
+
+			var text = raw.toString('utf8');
+			var body = text;
+
+			if (text && (text[0] === '{' || text[0] === '[')) {
+				try {
+					body = JSON.parse(text);
+				} catch (e) {}
+			} else if ((ctrl.headers['content-type'] || '').indexOf('urlencoded') !== -1)
+				body = text.parseEncoded();
+
+			status.valid++;
+			status.error = '';
+			instance.status(status);
+
+			// Providers want a fast answer, the processing continues in the Flow
+			reply(ctrl, 200, 'OK');
+			instance.send('output', { body: body, headers: ctrl.headers, query: ctrl.query, ip: ctrl.ip, url: ctrl.url });
+		};
+
+		instance.configure = function() {
+
+			route && route.remove();
+			route = null;
+
+			var url = (config.url || '').replace(/#/g, instance.main.id);
+
+			if (!url) {
+				status.error = 'No URL address';
+				instance.status(status);
+				return;
+			}
+
+			var limit = +config.limit || 1024;
+
+			if (F.is5)
+				route = ROUTE('POST ' + url + ' <10s <' + Math.max(Math.ceil(limit / 1024), 1) + 'MB', action);
+			else
+				route = ROUTE('POST ' + url, action, ['raw', 10000], limit);
+
+			instance.status(status);
+		};
+
+		instance.close = function() {
+			route && route.remove();
+			route = null;
+		};
+
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component receives webhooks and checks their signature, so only the real sender can start the Flow. It answers `200 OK` immediately and `401` when the signature is wrong.
+
+__Providers__:
+
+- __GitHub__: `X-Hub-Signature-256`
+- __Stripe__: `Stripe-Signature` with the timestamp check
+- __Shopify__: `X-Shopify-Hmac-Sha256`
+- __Slack__: `X-Slack-Signature` with the timestamp check
+- __Token__: a shared token in a header, e.g. GitLab `X-Gitlab-Token`
+- __Custom__: HMAC of the body in your header (algorithm, hex/base64, optional prefix like `sha256=`)
+
+__Output "Valid"__:
+
+```js
+{
+	body: Object, // parsed JSON, form data or text
+	headers: Object,
+	query: Object,
+	ip: String,
+	url: String
+}
+```
+
+__Output "Invalid"__: `{ error: String, ip: String, url: String, headers: Object }`
+
+- The secret supports variables, e.g. `{stripe_webhook_secret}`.
+- __Tolerance__: the maximum age of the timestamp in seconds (Stripe and Slack), against repeated old requests.
+- __Limit__: the maximum size of the body in kB.
+- The URL can contain `#`, it's replaced with the ID of the Flow.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.url" config="required:1;monospace:1">URL address</ui-component>
+				<div class="help">Method <code>POST</code></div>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.provider" config="type:select;required:1;dirsource:github|GitHub,stripe|Stripe,shopify|Shopify,slack|Slack,token|Token in a header,custom|Custom HMAC">Provider</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.secret" config="required:1;camouflage:1;monospace:1" class="m">Secret</ui-component>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.header" config="monospace:1">Header</ui-component>
+				<div class="help">For Token and Custom</div>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.algorithm" config="type:select;dirsource:sha1|SHA1,sha256|SHA256,sha512|SHA512">Algorithm</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.encoding" config="type:select;dirsource:hex|Hex,base64|Base64">Encoding</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.prefix" config="monospace:1;placeholder:sha256=">Prefix</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.tolerance" config="type:number;format:;ricon:!s">Tolerance</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.limit" config="type:number;format:;ricon:!kB">Limit</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="$CONFIG" config="template" class="block"><script type="text/html"><div class="monospace">POST {{ value.url }}</div></script></ui-bind>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.valid | format(0) }}</b>Valid</div>
+				<div><b>{{ value.invalid | format(0) }}</b>Invalid</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

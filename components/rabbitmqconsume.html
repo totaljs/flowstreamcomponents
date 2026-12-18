@@ -1,0 +1,215 @@
+<script total>
+
+	exports.id = 'rabbitmqconsume';
+	exports.name = 'RabbitMQ consume';
+	exports.group = 'RabbitMQ';
+	exports.version = '2';
+	exports.icon = 'ti ti-envelope';
+	exports.author = 'Total.js';
+	exports.config = { url: '', queue: '', prefetch: 10, ack: 'auto', json: true };
+	exports.inputs = [{ id: 'ack', name: 'Ack' }, { id: 'nack', name: 'Nack' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }];
+	exports.npm = ['amqplib', 'amqp-connection-manager@4'];
+	exports.kind = 'trigger';
+
+	exports.make = function(instance, config) {
+
+		const AMQP = require('amqp-connection-manager');
+
+		var manager = null;
+		var channel = null;
+		var cfg = {};
+		var counter = 0;
+		var waiting = new Map();
+		var status = { online: false, received: 0, waiting: 0, error: '' };
+
+		var refresh = function() {
+			status.waiting = waiting.size;
+			instance.status(status, 500);
+		};
+
+		var stop = function() {
+			var tmp = { manager: manager, channel: channel };
+			manager = channel = null;
+			status.online = false;
+			// Unconfirmed messages go back to the queue when the channel closes
+			waiting.clear();
+			tmp.channel && tmp.channel.close().catch(NOOP);
+			tmp.manager && tmp.manager.close().catch(NOOP);
+		};
+
+		instance.configure = function() {
+
+			stop();
+			cfg = instance.replace(config);
+
+			if (!(/^amqps?:\/\//i).test(cfg.url || '')) {
+				status.error = 'The URL must start with amqp:// or amqps://';
+				refresh();
+				return;
+			}
+
+			if (!cfg.queue) {
+				status.error = 'No queue';
+				refresh();
+				return;
+			}
+
+			var current = manager = AMQP.connect([cfg.url], { reconnectTimeInSeconds: 5, heartbeatIntervalInSeconds: 30 });
+
+			current.on('connect', function() {
+				if (manager !== current)
+					return;
+				status.online = true;
+				status.error = '';
+				refresh();
+			});
+
+			current.on('disconnect', function(e) {
+				if (manager !== current)
+					return;
+				status.online = false;
+				status.error = e && e.err ? (e.err.message || (e.err + '')) : 'Disconnected';
+				// Messages not confirmed before the disconnection come again
+				waiting.clear();
+				refresh();
+			});
+
+			current.on('connectFailed', function(e) {
+				if (manager !== current)
+					return;
+				status.online = false;
+				status.error = e && e.err ? (e.err.message || (e.err + '')) : 'Connection failed';
+				refresh();
+			});
+
+			var manual = cfg.ack === 'manual';
+
+			channel = current.createChannel({
+				setup: function(ch) {
+					return Promise.all([
+						ch.assertQueue(cfg.queue, { durable: true }),
+						ch.prefetch(Math.min(Math.max(+cfg.prefetch || 10, 1), 1000)),
+						ch.consume(cfg.queue, function(msg) {
+
+							if (!msg)
+								return;
+
+							var text = msg.content.toString('utf8');
+							var data = text;
+							var type = msg.properties.contentType || '';
+
+							if (cfg.json !== false || type.indexOf('json') !== -1) {
+								try {
+									data = JSON.parse(text);
+								} catch (e) {}
+							}
+
+							var id = (++counter) + '';
+							var message = instance.newmessage(data);
+
+							message.repo.rabbitmq = { id: id, queue: cfg.queue, exchange: msg.fields.exchange, routingkey: msg.fields.routingKey, redelivered: msg.fields.redelivered, headers: msg.properties.headers || {}, contenttype: type };
+
+							status.received++;
+
+							if (manual)
+								waiting.set(id, { msg: msg, ch: ch });
+							else
+								ch.ack(msg);
+
+							refresh();
+							message.send('output');
+
+						}, { noAck: false })
+					]);
+				}
+			});
+
+			refresh();
+		};
+
+		// The message comes back at the end of the flow: it is confirmed (ack) or returned (nack)
+		instance.message = function($) {
+
+			var info = $.repo && $.repo.rabbitmq;
+			var item = info ? waiting.get(info.id) : null;
+
+			if (item) {
+				waiting.delete(info.id);
+				try {
+					if ($.input === 'nack')
+						item.ch.nack(item.msg, false, $.data && $.data.requeue === false ? false : true);
+					else
+						item.ch.ack(item.msg);
+				} catch (e) {
+					// The channel was closed, RabbitMQ sends the message again
+				}
+				refresh();
+			}
+
+			$.destroy();
+		};
+
+		instance.close = stop;
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component receives messages from a RabbitMQ queue (AMQP 0-9-1). The queue is created when it doesn't exist (durable).
+
+__URL__: `amqp://user:password@rabbit.example.com:5672/vhost`, or `amqps://` for TLS.
+
+__Output__: the body of the message, JSON is parsed (with __Parse JSON__ or the content type `application/json`). Details are in `message.repo.rabbitmq`:
+
+```js
+{ id: String, queue: String, exchange: String, routingkey: String, redelivered: Boolean, headers: Object, contenttype: String }
+```
+
+### Confirmation (ack)
+
+- __Automatic__: the message is confirmed as soon as it comes to the Flow. If the flow fails, the message is lost.
+- __Manual__: connect the end of the flow back to the input __Ack__ (the message was processed) or __Nack__ (the message goes back to the queue; with `{ requeue: false }` as the data it is dropped or goes to a dead-letter exchange). Messages which are never confirmed come again when the connection closes.
+
+__Prefetch__ is how many unconfirmed messages the Flow gets at once. With __Manual__ it limits how many messages are processed at the same time.
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.url" config="required:1;camouflage:1;monospace:1;placeholder:amqp\://user\:password@localhost\:5672" class="m">URL</ui-component>
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.queue" config="required:1;monospace:1">Queue</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.ack" config="type:select;required:1;dirsource:auto|Automatic,manual|Manual">Confirmation</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.prefetch" config="type:number;format:">Prefetch</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.json" config="type:checkbox">Parse JSON</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div>{{ if value.online }}<span class="green">ONLINE</span>{{ else }}<span class="red">OFFLINE</span>{{ fi }}</div>
+				<div><b>{{ value.received | format(0) }}</b>Received</div>
+				{{ if value.waiting }}<div><b>{{ value.waiting | format(0) }}</b>Waiting for ack</div>{{ fi }}
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

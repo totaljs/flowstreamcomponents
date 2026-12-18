@@ -1,0 +1,287 @@
+<script total>
+
+	exports.id = 'serialport';
+	exports.name = 'Serial port';
+	exports.group = 'Industry';
+	exports.version = '1';
+	exports.icon = 'ti ti-terminal';
+	exports.author = 'Total.js';
+	exports.config = { path: '', baudrate: 9600, databits: 8, parity: 'none', stopbits: 1, delimiter: '\\n', encoding: 'utf8', json: false, reconnect: 5 };
+	exports.inputs = [{ id: 'input', name: 'Send' }];
+	exports.outputs = [{ id: 'output', name: 'Data' }, { id: 'status', name: 'Status' }];
+	exports.npm = ['serialport@13'];
+
+	// Tests can set a mock binding (@serialport/binding-mock)
+	exports.binding = null;
+
+	const MAXBUFFER = 64 * 1024;
+
+	var parsedelimiter = function(value) {
+		return (value || '').replace(/\\r/g, '\r').replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\0/g, '\0');
+	};
+
+	exports.make = function(instance, config) {
+
+		var port = null;
+		var timer = null;
+		var closed = false;
+		var cfg = {};
+		var delimiter = '';
+		var pending = Buffer.alloc(0);
+		var status = { online: false, received: 0, sent: 0, error: '' };
+
+		var refresh = function() {
+			instance.status(status, 500);
+		};
+
+		var decode = function(buffer) {
+			if (cfg.encoding === 'buffer')
+				return buffer;
+			var text = buffer.toString(cfg.encoding === 'hex' || cfg.encoding === 'base64' || cfg.encoding === 'latin1' || cfg.encoding === 'ascii' ? cfg.encoding : 'utf8');
+			if (cfg.json) {
+				try {
+					return JSON.parse(text);
+				} catch (e) {}
+			}
+			return text;
+		};
+
+		var onchunk = function(chunk) {
+
+			if (!delimiter) {
+				status.received++;
+				refresh();
+				instance.send('output', decode(chunk));
+				return;
+			}
+
+			var sep = Buffer.from(delimiter);
+			pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+
+			var index;
+			while ((index = pending.indexOf(sep)) !== -1) {
+				let item = pending.subarray(0, index);
+				pending = pending.subarray(index + sep.length);
+				status.received++;
+				instance.send('output', decode(item));
+			}
+
+			// A device which never sends the delimiter can't fill the memory
+			if (pending.length > MAXBUFFER)
+				pending = Buffer.alloc(0);
+
+			refresh();
+		};
+
+		var stop = function() {
+			clearTimeout(timer);
+			timer = null;
+			if (port) {
+				let tmp = port;
+				port = null;
+				tmp.removeAllListeners();
+				tmp.on('error', NOOP);
+				tmp.isOpen && tmp.close(NOOP);
+			}
+			status.online = false;
+			pending = Buffer.alloc(0);
+		};
+
+		var open = function() {
+
+			timer = null;
+
+			if (closed || !cfg.path)
+				return;
+
+			var options = { path: cfg.path, baudRate: +cfg.baudrate || 9600, dataBits: +cfg.databits || 8, parity: cfg.parity || 'none', stopBits: +cfg.stopbits || 1, autoOpen: false };
+			var current;
+
+			try {
+				if (exports.binding) {
+					options.binding = exports.binding;
+					current = new (require('@serialport/stream').SerialPortStream)(options);
+				} else
+					current = new (require('serialport').SerialPort)(options);
+			} catch (e) {
+				status.error = e.message;
+				refresh();
+				return;
+			}
+
+			port = current;
+
+			current.on('data', chunk => port === current && onchunk(chunk));
+
+			current.on('error', function(err) {
+				status.error = err.message;
+				refresh();
+			});
+
+			current.on('close', function() {
+				if (port !== current)
+					return;
+				port = null;
+				status.online = false;
+				refresh();
+				instance.send('status', { online: false, path: cfg.path });
+				if (!closed && +cfg.reconnect > 0)
+					timer = setTimeout(open, +cfg.reconnect * 1000);
+			});
+
+			current.open(function(err) {
+
+				if (port !== current)
+					return;
+
+				if (err) {
+					port = null;
+					status.online = false;
+					status.error = err.message;
+					refresh();
+					// A USB adapter can be plugged in later
+					if (!closed && +cfg.reconnect > 0)
+						timer = setTimeout(open, +cfg.reconnect * 1000);
+					return;
+				}
+
+				status.online = true;
+				status.error = '';
+				refresh();
+				instance.send('status', { online: true, path: cfg.path });
+			});
+		};
+
+		instance.configure = function() {
+			stop();
+			cfg = instance.replace(config);
+			delimiter = parsedelimiter(cfg.delimiter);
+			if (!cfg.path) {
+				status.error = 'No port';
+				refresh();
+				return;
+			}
+			open();
+		};
+
+		instance.message = function($) {
+
+			var data = $.data;
+
+			// { list: true } lists the serial ports of the computer
+			if (data && typeof(data) === 'object' && data.list === true) {
+				var lister = exports.binding || require('@serialport/bindings-cpp').autoDetect();
+				lister.list().then(function(list) {
+					$.send('output', list.map(item => ({ path: item.path, manufacturer: item.manufacturer || '', serial: item.serialNumber || '', vendor: item.vendorId || '', product: item.productId || '' })));
+				}, function(err) {
+					status.error = err.message;
+					refresh();
+					$.destroy();
+				});
+				return;
+			}
+
+			if (!port || !status.online) {
+				status.error = 'The port is not open, the message was dropped';
+				refresh();
+				$.destroy();
+				return;
+			}
+
+			var buffer = data instanceof Buffer ? data : Buffer.from((typeof(data) === 'object' ? JSON.stringify(data) : (data + '')), cfg.encoding === 'latin1' || cfg.encoding === 'ascii' ? 'latin1' : 'utf8');
+
+			if (delimiter && !(data instanceof Buffer))
+				buffer = Buffer.concat([buffer, Buffer.from(delimiter)]);
+
+			port.write(buffer, function(err) {
+				if (err)
+					status.error = err.message;
+				else
+					status.sent++;
+				refresh();
+			});
+
+			$.destroy();
+		};
+
+		instance.close = function() {
+			closed = true;
+			stop();
+		};
+
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component reads and writes a serial port (RS-232, RS-485 adapters, USB devices, Arduino, scales, barcode readers, GPS, modems).
+
+__Port__: e.g. `/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/serial/by-id/...` on Linux, `/dev/tty.usbserial-1410` on macOS, `COM3` on Windows. The paths in `/dev/serial/by-id/` don't change when you plug the adapter into another USB port.
+
+- __Input__: data to send (a string, an object as JSON, or a Buffer sent as it is). The __Delimiter__ is added to strings and objects.
+- __Data output__: every message received, split by the __Delimiter__ (empty = every chunk as it comes).
+- __Status output__: `{ online: Boolean, path: String }` when the port opens or closes.
+- `{ list: true }` as the message sends the list of serial ports to the output: `[{ path, manufacturer, serial, vendor, product }]`.
+
+The component opens the port again after __Reconnect__ seconds when it is closed or not plugged in yet.
+
+On Linux the user of the Flow needs access to the port, usually by the group `dialout`.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.path" config="required:1;monospace:1;placeholder:/dev/ttyUSB0">Port</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.baudrate" config="type:select;required:1;dirsource:1200|1200,2400|2400,4800|4800,9600|9600,19200|19200,38400|38400,57600|57600,115200|115200,230400|230400,460800|460800,921600|921600">Baud rate</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.reconnect" config="type:number;format:;ricon:!s">Reconnect</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.databits" config="type:select;dirsource:8|8,7|7,6|6,5|5">Data bits</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.parity" config="type:select;dirsource:none|None,even|Even,odd|Odd,mark|Mark,space|Space">Parity</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.stopbits" config="type:select;dirsource:1|1,2|2">Stop bits</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.delimiter" config="monospace:1">Delimiter</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.encoding" config="type:select;required:1;dirsource:utf8|UTF-8,ascii|ASCII,latin1|Latin 1,hex|Hex,base64|Base64,buffer|Buffer">Encoding</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.json" config="type:checkbox">Parse JSON</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div>{{ if value.online }}<span class="green">OPEN</span>{{ else }}<span class="red">CLOSED</span>{{ fi }}</div>
+				<div><b>{{ value.received | format(0) }}</b>Received</div>
+				<div><b>{{ value.sent | format(0) }}</b>Sent</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

@@ -1,0 +1,158 @@
+<script total>
+
+	exports.id = 'hdd';
+	exports.name = 'Disk';
+	exports.group = 'Monitoring';
+	exports.version = '2';
+	exports.icon = 'ti ti-hdd';
+	exports.author = 'Total.js';
+	exports.config = { interval: 300, path: '/', limit: 0 };
+	exports.inputs = [{ id: 'input', name: 'Measure' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'alert', name: 'Alert' }, { id: 'error', name: 'Error' }];
+
+	const MB = 1024 * 1024;
+
+	var round = n => Math.round(n * 100) / 100;
+
+	exports.make = function(instance, config) {
+
+		const Fs = require('fs');
+
+		var interval = null;
+		var alerts = {};
+
+		var measure = function($) {
+
+			var cfg = instance.replace(config);
+			var paths = ($ && $.data && typeof($.data) === 'object' && $.data.path ? [$.data.path] : (cfg.path || '/').split(',')).map(path => (path + '').trim()).filter(Boolean);
+			var send = (output, data) => $ && $.send ? $.send(output, data) : instance.send(output, data);
+
+			if (!Fs.statfs) {
+				send('error', { error: 'The disk measurement needs Node.js 18.15 or newer' });
+				return;
+			}
+
+			var results = [];
+
+			paths.wait(function(path, next) {
+				Fs.statfs(path, function(err, info) {
+
+					if (err) {
+						results.push({ path: path, error: err.code === 'ENOENT' ? 'The path does not exist' : (err.message || err.code) });
+						next();
+						return;
+					}
+
+					var total = info.blocks * info.bsize;
+					var free = info.bavail * info.bsize;
+					var used = total - info.bfree * info.bsize;
+					var item = { path: path, total: round(total / MB), used: round(used / MB), free: round(free / MB), percent: total ? round(used / (used + free) * 100) : 0 };
+
+					results.push(item);
+
+					var limit = +cfg.limit || 0;
+					if (limit > 0) {
+						let over = item.percent >= limit;
+						if (over !== !!alerts[path]) {
+							alerts[path] = over;
+							instance.send('alert', { alert: over, path: path, percent: item.percent, free: item.free, limit: limit });
+						}
+					}
+
+					next();
+				});
+			}, function() {
+
+				var errors = results.filter(item => item.error);
+				var ok = results.filter(item => !item.error);
+
+				instance.status(ok[0] || errors[0], 500);
+
+				for (let item of errors)
+					instance.send('error', item);
+
+				if (ok.length)
+					send('output', ok.length === 1 && paths.length === 1 ? ok[0] : ok);
+				else if ($ && $.destroy)
+					$.destroy();
+			});
+		};
+
+		instance.configure = function() {
+			clearInterval(interval);
+			interval = null;
+			alerts = {};
+			var seconds = +config.interval || 0;
+			if (seconds > 0)
+				interval = setInterval(measure, Math.max(seconds, 1) * 1000);
+			setImmediate(measure);
+		};
+
+		instance.message = measure;
+		instance.trigger = () => measure();
+
+		instance.close = function() {
+			clearInterval(interval);
+			interval = null;
+		};
+
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component measures the free space of a disk. It works on Linux, macOS and Windows (e.g. `C:\`), without extra programs. It needs Node.js 18.15 or newer.
+
+__Path__: a folder on the disk, more disks separated by comma, e.g. `/, /var/lib/postgresql`. A message `{ path: '/data' }` measures another path.
+
+__Output__ every __Interval__ seconds (0 = only on a message or the button), sizes in MB. More paths give an array.
+
+```js
+{ path: '/', total: 476802.5, used: 210450.1, free: 266352.4, percent: 44.14 }
+```
+
+`free` is the space which programs can use, `percent` the used part of it.
+
+__Alert__: with a __Limit__ (% used), `{ alert: true, path, percent, free, limit }` is sent once when the disk goes over the limit and `{ alert: false, ... }` once when it is back below.
+
+__Error__: `{ path, error }` for a path which can't be measured.
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.path" config="required:1;monospace:1;placeholder:/, /var/lib/postgresql" class="m">Path</ui-component>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.interval" config="type:number;format:;ricon:!s">Interval</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.limit" config="type:number;format:;ricon:!%">Limit</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<button class="button exec" data-exec="FUNC.trigger">Measure</button>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				{{ if value.error }}
+				<div class="red">{{ value.path }}: {{ value.error }}</div>
+				{{ else }}
+				<div><b>{{ value.percent }} %</b>Used</div>
+				<div><b>{{ value.free | format(0) }} MB</b>Free</div>
+				{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

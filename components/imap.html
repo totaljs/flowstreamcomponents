@@ -1,0 +1,298 @@
+<script total>
+
+	exports.id = 'imap';
+	exports.name = 'Email receive';
+	exports.group = 'Services';
+	exports.version = '1';
+	exports.icon = 'ti ti-envelope';
+	exports.author = 'Total.js';
+	exports.config = { host: '', port: 993, secure: true, user: '', password: '', mailbox: 'INBOX', seen: true, interval: 60, attachments: 'none', limit: 10, unauthorized: false };
+	exports.outputs = [{ id: 'output', name: 'Email' }];
+	exports.kind = 'trigger';
+	exports.npm = ['imapflow@2', 'mailparser@3'];
+
+	exports.make = function(instance, config) {
+
+		const { ImapFlow } = require('imapflow');
+		const { simpleParser } = require('mailparser');
+
+		var client = null;
+		var timer = null;
+		var reconnect = null;
+		var busy = false;
+		var again = false;
+		var last = 0;
+		var validity = null;
+		var session = 0;
+		var status = { online: false, received: 0, error: '' };
+
+		var refresh = function() {
+			instance.status(status, 500);
+		};
+
+		var address = function(value) {
+			if (!value || !value.value)
+				return [];
+			return value.value.map(item => ({ name: item.name || '', address: item.address || '' }));
+		};
+
+		var stop = function() {
+			session++;
+			timer && clearInterval(timer);
+			reconnect && clearTimeout(reconnect);
+			timer = reconnect = null;
+			if (client) {
+				client.removeAllListeners();
+				client.on('error', NOOP);
+				client.logout().catch(NOOP);
+				client = null;
+			}
+			busy = false;
+			again = false;
+			status.online = false;
+		};
+
+		var check = async function(current, cfg) {
+
+			if (current !== client)
+				return;
+
+			if (busy) {
+				again = true;
+				return;
+			}
+
+			busy = true;
+
+			try {
+
+				var mailbox = client.mailbox;
+
+				// A new UID validity means the UIDs of the mailbox were renumbered
+				if (mailbox && validity !== String(mailbox.uidValidity)) {
+					validity = String(mailbox.uidValidity);
+					last = 0;
+				}
+
+				var query = { seen: false };
+				if (last)
+					query.uid = (last + 1) + ':*';
+
+				var uids = await client.search(query, { uid: true }) || [];
+				uids = uids.filter(uid => uid > last).sort((a, b) => a - b);
+
+				var limit = (+cfg.limit || 10) * 1024 * 1024;
+
+				for (let uid of uids) {
+
+					if (current !== client)
+						return;
+
+					last = Math.max(last, uid);
+
+					let message = await client.fetchOne(uid, { uid: true, size: true, source: true }, { uid: true });
+
+					if (!message || !message.source)
+						continue;
+
+					if (cfg.seen)
+						await client.messageFlagsAdd(uid, ['\\Seen'], { uid: true });
+
+					if (message.size > limit) {
+						status.error = 'Email ' + uid + ' is larger than the limit';
+						refresh();
+						continue;
+					}
+
+					let mail = await simpleParser(message.source, { skipImageLinks: true });
+					let output = {};
+
+					output.uid = uid;
+					output.messageid = mail.messageId || '';
+					output.date = mail.date || null;
+					output.from = address(mail.from)[0] || null;
+					output.to = address(mail.to);
+					output.cc = address(mail.cc);
+					output.replyto = address(mail.replyTo)[0] || null;
+					output.subject = mail.subject || '';
+					output.text = mail.text || '';
+					output.html = mail.html || '';
+					output.attachments = (mail.attachments || []).map(function(file) {
+						var item = { filename: file.filename || '', type: file.contentType || '', size: file.size || (file.content ? file.content.length : 0) };
+						if (cfg.attachments === 'base64')
+							item.data = file.content.toString('base64');
+						else if (cfg.attachments === 'buffer')
+							item.data = file.content;
+						return item;
+					});
+
+					status.received++;
+					refresh();
+					instance.send('output', output);
+				}
+
+			} catch (e) {
+				status.error = e.message || (e + '');
+				refresh();
+			} finally {
+				busy = false;
+			}
+
+			if (again) {
+				again = false;
+				check(current, cfg);
+			} else if (current === client) {
+				// IDLE tells immediately about new emails, any other command ends it
+				current.idle().catch(NOOP);
+			}
+		};
+
+		var start = function() {
+
+			var cfg = instance.replace(config);
+			var id = session;
+
+			var current = client = new ImapFlow({ host: cfg.host, port: +cfg.port || 993, secure: !!cfg.secure, auth: { user: cfg.user, pass: cfg.password }, tls: { rejectUnauthorized: !cfg.unauthorized }, logger: false });
+
+			var retry = function(err) {
+				if (id !== session)
+					return;
+				status.online = false;
+				if (err)
+					status.error = err.message || (err + '');
+				refresh();
+				reconnect && clearTimeout(reconnect);
+				reconnect = setTimeout(function() {
+					if (id === session) {
+						stop();
+						start();
+					}
+				}, 10000);
+			};
+
+			current.on('error', retry);
+			current.on('close', () => retry());
+			current.on('exists', () => check(current, cfg));
+
+			current.connect().then(function() {
+				return current.mailboxOpen(cfg.mailbox || 'INBOX');
+			}).then(function() {
+				if (current !== client)
+					return;
+				status.online = true;
+				status.error = '';
+				refresh();
+				check(current, cfg);
+				timer = setInterval(() => check(current, cfg), Math.max(+cfg.interval || 60, 5) * 1000);
+			}).catch(function(err) {
+				if (current === client)
+					retry(err.responseText ? new Error(err.responseText) : err);
+			});
+		};
+
+		instance.configure = function() {
+			stop();
+			if (config.host && config.user)
+				start();
+			else {
+				status.error = config.host ? 'No user' : 'No IMAP server';
+				refresh();
+			}
+		};
+
+		instance.trigger = function() {
+			client && status.online && check(client, instance.replace(config));
+		};
+
+		instance.close = stop;
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component receives new emails from a mailbox (IMAP). It reads every unread email once and sends it next.
+
+__Output__:
+
+```js
+{
+	uid: Number,
+	messageid: String,
+	date: Date,
+	from: { name: String, address: String },
+	to: [{ name: String, address: String }],
+	cc: [{ name: String, address: String }],
+	replyto: { name: String, address: String },
+	subject: String,
+	text: String,
+	html: String,
+	attachments: [{ filename: String, type: String, size: Number, data: String }] // "data" only with Attachments: Base64 or Buffer
+}
+```
+
+- New emails come immediately (IMAP IDLE), the __Interval__ (seconds) is a safety check.
+- __Mark as read__: recommended. Without it, unread emails are sent only once while the Flow runs, but again after a restart.
+- __Limit__: bigger emails (in MB) are skipped.
+- The password supports variables, e.g. `{imap_password}`. Gmail and Outlook need an app password.
+
+Reply with the __Email__ component: `{ to: msg.from.address, subject: 'Re: ' + msg.subject, text: '...' }`.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.host" config="required:1;monospace:1;placeholder:imap.example.com">IMAP server</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.port" config="type:number;format:;required:1">Port</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.mailbox" config="required:1;monospace:1">Mailbox</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.user" config="required:1;monospace:1">User</ui-component>
+			</div>
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.password" config="required:1;camouflage:1;monospace:1">Password</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.secure" config="type:checkbox">Secure connection (TLS, usually port 993)</ui-component>
+		<ui-component name="input" path="?.unauthorized" config="type:checkbox">Allow self-signed certificates</ui-component>
+		<ui-component name="input" path="?.seen" config="type:checkbox" class="m">Mark as read</ui-component>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.attachments" config="type:select;dirsource:none|Only names,base64|Base64,buffer|Buffer">Attachments</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.interval" config="type:number;format:;ricon:!s">Interval</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.limit" config="type:number;format:;ricon:!MB">Limit</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<button class="button exec" data-exec="FUNC.trigger">Check</button>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.received | format(0) }}</b>{{ if value.online }}<span class="green">ONLINE</span>{{ else }}<span class="red">OFFLINE</span>{{ fi }}</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

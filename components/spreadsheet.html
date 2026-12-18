@@ -1,0 +1,384 @@
+<script total>
+
+	exports.id = 'spreadsheet';
+	exports.name = 'Spreadsheet';
+	exports.group = 'Files';
+	exports.version = '1';
+	exports.icon = 'ti ti-table';
+	exports.author = 'Total.js';
+	exports.config = { format: 'xlsx', columns: '', header: true, delimiter: ',', bom: true, sheet: 'Sheet1', output: 'buffer', filename: '', root: '' };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+
+	const Zlib = require('zlib');
+	const Fs = require('fs');
+	const Path = require('path');
+
+	// Columns: "name:Name, user.email:Email" or empty for all properties
+	var columns = exports.columns = function(definition, items) {
+
+		var output = [];
+
+		if (definition) {
+			for (let item of definition.split(',')) {
+				item = item.trim();
+				if (!item)
+					continue;
+				let index = item.indexOf(':');
+				let key = index === -1 ? item : item.substring(0, index).trim();
+				let title = index === -1 ? key : item.substring(index + 1).trim();
+				output.push({ key: key, title: title });
+			}
+			return output;
+		}
+
+		var keys = new Set();
+		for (let item of items) {
+			if (item && typeof(item) === 'object' && !(item instanceof Array)) {
+				for (let key in item)
+					keys.add(key);
+			}
+		}
+
+		for (let key of keys)
+			output.push({ key: key, title: key });
+
+		return output;
+	};
+
+	var read = function(item, key) {
+		if (!item || typeof(item) !== 'object')
+			return undefined;
+		return key.indexOf('.') === -1 ? item[key] : U.get(item, key);
+	};
+
+	var csvvalue = function(value, delimiter, safe) {
+
+		if (value == null)
+			return '';
+
+		if (value instanceof Date)
+			value = value.toISOString();
+		else if (typeof(value) === 'object')
+			value = JSON.stringify(value);
+		else
+			value = value + '';
+
+		// A text starting with = + - @ is a formula for Excel (CSV injection)
+		if (safe && (/^[=+\-@\t\r]/).test(value) && isNaN(+value))
+			value = '\'' + value;
+
+		if (value.indexOf(delimiter) !== -1 || value.indexOf('"') !== -1 || value.indexOf('\n') !== -1 || value.indexOf('\r') !== -1)
+			value = '"' + value.replace(/"/g, '""') + '"';
+
+		return value;
+	};
+
+	var csv = exports.csv = function(items, cols, cfg) {
+		var delimiter = cfg.delimiter === 'tab' ? '\t' : (cfg.delimiter || ',');
+		var lines = [];
+		if (cfg.header)
+			lines.push(cols.map(col => csvvalue(col.title, delimiter, true)).join(delimiter));
+		for (let item of items)
+			lines.push(cols.map(col => csvvalue(read(item, col.key), delimiter, true)).join(delimiter));
+		var text = lines.join('\r\n') + '\r\n';
+		return Buffer.from((cfg.bom ? '\ufeff' : '') + text, 'utf8');
+	};
+
+	var CRCTABLE = (function() {
+		var table = new Int32Array(256);
+		for (let i = 0; i < 256; i++) {
+			let c = i;
+			for (let k = 0; k < 8; k++)
+				c = c & 1 ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+			table[i] = c;
+		}
+		return table;
+	})();
+
+	var crc32 = function(buffer) {
+		var crc = -1;
+		for (let i = 0; i < buffer.length; i++)
+			crc = CRCTABLE[(crc ^ buffer[i]) & 0xFF] ^ (crc >>> 8);
+		return (crc ^ -1) >>> 0;
+	};
+
+	// A ZIP archive with deflated files
+	var zip = function(files) {
+
+		var parts = [];
+		var central = [];
+		var offset = 0;
+
+		for (let file of files) {
+
+			let name = Buffer.from(file.name, 'utf8');
+			let data = Buffer.from(file.data, 'utf8');
+			let compressed = Zlib.deflateRawSync(data);
+			let crc = crc32(data);
+
+			let header = Buffer.alloc(30);
+			header.writeUInt32LE(0x04034b50, 0);
+			header.writeUInt16LE(20, 4);
+			header.writeUInt16LE(0x0800, 6); // UTF-8 names
+			header.writeUInt16LE(8, 8); // deflate
+			header.writeUInt16LE(0, 10);
+			header.writeUInt16LE(0x21, 12); // 1980-01-01
+			header.writeUInt32LE(crc, 14);
+			header.writeUInt32LE(compressed.length, 18);
+			header.writeUInt32LE(data.length, 22);
+			header.writeUInt16LE(name.length, 26);
+			header.writeUInt16LE(0, 28);
+
+			let entry = Buffer.alloc(46);
+			entry.writeUInt32LE(0x02014b50, 0);
+			entry.writeUInt16LE(20, 4);
+			entry.writeUInt16LE(20, 6);
+			entry.writeUInt16LE(0x0800, 8);
+			entry.writeUInt16LE(8, 10);
+			entry.writeUInt16LE(0, 12);
+			entry.writeUInt16LE(0x21, 14);
+			entry.writeUInt32LE(crc, 16);
+			entry.writeUInt32LE(compressed.length, 20);
+			entry.writeUInt32LE(data.length, 24);
+			entry.writeUInt16LE(name.length, 28);
+			entry.writeUInt32LE(offset, 42);
+
+			parts.push(header, name, compressed);
+			central.push(entry, name);
+			offset += header.length + name.length + compressed.length;
+		}
+
+		var directory = Buffer.concat(central);
+		var end = Buffer.alloc(22);
+		end.writeUInt32LE(0x06054b50, 0);
+		end.writeUInt16LE(files.length, 8);
+		end.writeUInt16LE(files.length, 10);
+		end.writeUInt32LE(directory.length, 12);
+		end.writeUInt32LE(offset, 16);
+
+		return Buffer.concat(parts.concat([directory, end]));
+	};
+
+	var xml = function(value) {
+		// Characters not allowed in XML are removed
+		return (value + '').replace(/[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+	};
+
+	var colname = function(index) {
+		var name = '';
+		index++;
+		while (index > 0) {
+			let mod = (index - 1) % 26;
+			name = String.fromCharCode(65 + mod) + name;
+			index = Math.floor((index - mod) / 26);
+		}
+		return name;
+	};
+
+	var xlsxcell = function(ref, value, style) {
+
+		var s = style ? (' s="' + style + '"') : '';
+
+		if (value == null || value === '')
+			return '';
+
+		if (typeof(value) === 'number' && isFinite(value))
+			return '<c r="' + ref + '"' + s + '><v>' + value + '</v></c>';
+
+		if (typeof(value) === 'boolean')
+			return '<c r="' + ref + '"' + s + ' t="b"><v>' + (value ? 1 : 0) + '</v></c>';
+
+		if (value instanceof Date && !isNaN(value.getTime())) {
+			// Excel counts days from 1899-12-30
+			let serial = (value.getTime() - Date.UTC(1899, 11, 30)) / 86400000;
+			return '<c r="' + ref + '" s="1"><v>' + serial + '</v></c>';
+		}
+
+		if (typeof(value) === 'object')
+			value = JSON.stringify(value);
+
+		value = value + '';
+
+		// Excel allows 32767 characters in a cell
+		if (value.length > 32767)
+			value = value.substring(0, 32767);
+
+		return '<c r="' + ref + '"' + s + ' t="inlineStr"><is><t xml:space="preserve">' + xml(value) + '</t></is></c>';
+	};
+
+	var xlsx = exports.xlsx = function(items, cols, cfg) {
+
+		var rows = [];
+		var row = 1;
+
+		if (cfg.header) {
+			rows.push('<row r="1">' + cols.map((col, i) => xlsxcell(colname(i) + '1', col.title, 2)).join('') + '</row>');
+			row++;
+		}
+
+		for (let item of items) {
+			rows.push('<row r="' + row + '">' + cols.map((col, i) => xlsxcell(colname(i) + row, read(item, col.key))).join('') + '</row>');
+			row++;
+		}
+
+		var sheet = ((cfg.sheet || 'Sheet1') + '').replace(/[[\]:*?/\\]/g, ' ').trim().substring(0, 31) || 'Sheet1';
+		var pane = cfg.header ? '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' : '';
+
+		var files = [];
+		files.push({ name: '[Content_Types].xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>' });
+		files.push({ name: '_rels/.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' });
+		files.push({ name: 'xl/workbook.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="' + xml(sheet) + '" sheetId="1" r:id="rId1"/></sheets></workbook>' });
+		files.push({ name: 'xl/_rels/workbook.xml.rels', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' });
+		files.push({ name: 'xl/styles.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm:ss"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' });
+		files.push({ name: 'xl/worksheets/sheet1.xml', data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' + pane + '<sheetData>' + rows.join('') + '</sheetData></worksheet>' });
+
+		return zip(files);
+	};
+
+	exports.make = function(instance, config) {
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+			var items = data instanceof Array ? data : data && data.items instanceof Array ? data.items : null;
+			var format = (data && data.format) || cfg.format;
+			var filename = (data && !(data instanceof Array) && data.filename) || cfg.filename;
+
+			if (!items) {
+				$.send('error', { error: 'The input must be an array of objects' });
+				return;
+			}
+
+			var cols = columns(cfg.columns, items);
+
+			if (!cols.length) {
+				$.send('error', { error: 'No columns' });
+				return;
+			}
+
+			var buffer = format === 'csv' ? csv(items, cols, cfg) : xlsx(items, cols, cfg);
+			var output = {};
+			output.format = format === 'csv' ? 'csv' : 'xlsx';
+			output.type = output.format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+			output.rows = items.length;
+			output.size = buffer.length;
+			output.name = filename ? Path.basename(filename) : ('export.' + output.format);
+
+			if (cfg.output !== 'file') {
+				output.data = cfg.output === 'base64' ? buffer.toString('base64') : buffer;
+				$.send('output', output);
+				return;
+			}
+
+			if (!filename) {
+				$.send('error', { error: 'No filename' });
+				return;
+			}
+
+			var root = cfg.root ? Path.resolve(cfg.root) : '';
+			var path = root ? Path.resolve(root, filename) : Path.resolve(filename);
+
+			// With a root directory, files outside of it can't be written
+			if (root && !path.startsWith(root + Path.sep)) {
+				$.send('error', { error: 'Access denied' });
+				return;
+			}
+
+			Fs.mkdir(Path.dirname(path), { recursive: true }, function() {
+				Fs.writeFile(path, buffer, function(err) {
+					if (err) {
+						$.send('error', { error: err.message });
+					} else {
+						output.filename = path;
+						$.send('output', output);
+					}
+				});
+			});
+		};
+
+	};
+
+</script>
+
+<readme>
+The component creates an Excel (`.xlsx`) or CSV file from an array of objects, e.g. rows from a database.
+
+__Input__: an array of objects, or `{ items: [Object], filename: String, format: 'xlsx' }`.
+
+__Columns__: `key:Title` separated by comma, e.g. `name:Name, user.email:Email, total:Total`. Empty means all properties of the objects.
+
+__Output__:
+
+```js
+{
+	format: 'xlsx', // or csv
+	type: String, // content type
+	name: String, // file name
+	rows: Number,
+	size: Number, // in bytes
+	data: Buffer, // or base64 String, not with the "Save to a file" output
+	filename: String // the absolute path, only with "Save to a file"
+}
+```
+
+__Excel__: numbers, booleans and dates keep their type, the header is bold and stays visible when scrolling.
+
+__CSV__: values are quoted when needed. __BOM__ helps Excel to open UTF-8 accents correctly. Texts starting with `=`, `+`, `-` or `@` get a `'` in front, so Excel doesn't run them as formulas.
+
+__Root directory__: with __Save to a file__, files can be written only inside this directory. Use it whenever the filename comes from outside.
+
+Send the file e.g. with the __Email__ component (`attachments`) or upload it with __S3 storage__.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.format" config="type:select;required:1;dirsource:xlsx|Excel (xlsx),csv|CSV">Format</ui-component>
+			</div>
+			<div class="col-md-9 m">
+				<ui-component name="input" path="?.columns" config="monospace:1;placeholder:name\:Name, user.email\:Email">Columns</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.header" config="type:checkbox" class="m">First row with column titles</ui-component>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.sheet" config="maxlength:31">Sheet name</ui-component>
+				<div class="help">Excel</div>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.delimiter" config="type:select;dirsource:,|Comma,;|Semicolon,tab|Tab">Delimiter</ui-component>
+				<div class="help">CSV</div>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.bom" config="type:checkbox">BOM for Excel</ui-component>
+				<div class="help">CSV</div>
+			</div>
+		</div>
+		<hr />
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.output" config="type:select;required:1;dirsource:buffer|Buffer,base64|Base64,file|Save to a file">Output</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.filename" config="monospace:1;placeholder:report.xlsx">Filename</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.root" config="monospace:1;placeholder:/data/exports/">Root directory</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 5px 10px; font-size: 12px; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer><ui-bind path="$CONFIG" config="template" class="block"><script type="text/html">{{ value.format | uppercase }}{{ if value.output === 'file' }} · {{ value.filename }}{{ fi }}</script></ui-bind></footer>
+</body>

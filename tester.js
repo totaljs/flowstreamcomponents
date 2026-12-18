@@ -89,7 +89,7 @@ tester.stop = function() {
 	this.flowstream && this.flowstream.destroy();
 	this.flowstream = null;
 	this.timeoutid = null;
-	process.exit(this.stats.failed > 0);
+	process.exit(this.stats.failed > 0 ? 1 : 0);
 };
 
 // this is the 'describe' function in require('../tester')(async function(describe, done) {
@@ -284,12 +284,16 @@ module.exports = function(callback) {
 
 	flow.ondashboard = function(status) {
 		const test = tester.tests[this.id];
+		if (!test)
+			return;
 		test.dashboard && test.dashboard(status);
 		test.current_dashboard = status;
 	};
 
 	flow.onerror = function(a, b, c, d) {
 		const test = tester.tests[this.id];
+		if (!test)
+			return;
 		test.onError && test.onError(a, b, c, d);
 		test.onerror && test.onerror(a, b, c, d);
 	};

@@ -1,0 +1,134 @@
+<script total>
+
+	exports.id = 'redissubscribe';
+	exports.name = 'Redis subscribe';
+	exports.group = 'Databases';
+	exports.version = '1';
+	exports.icon = 'ti ti-database';
+	exports.author = 'Total.js';
+	exports.config = { url: 'redis://127.0.0.1:6379', channel: '', pattern: false };
+	exports.outputs = [{ id: 'output', name: 'Message' }];
+	exports.kind = 'trigger';
+	exports.npm = ['redis@5'];
+
+	exports.make = function(instance, config) {
+
+		const { createClient } = require('redis');
+
+		var client = null;
+		var status = { online: false, received: 0, error: '' };
+
+		var parse = function(value) {
+			if (typeof(value) === 'string' && value.length > 1 && (value[0] === '{' || value[0] === '[')) {
+				try {
+					return JSON.parse(value);
+				} catch (e) {}
+			}
+			return value;
+		};
+
+		var stop = function() {
+			if (client) {
+				client.removeAllListeners();
+				client.on('error', NOOP);
+				client.destroy ? client.destroy() : client.disconnect();
+				client = null;
+			}
+			status.online = false;
+		};
+
+		instance.configure = function() {
+
+			stop();
+
+			var cfg = instance.replace(config);
+
+			if (!cfg.url || !cfg.channel) {
+				status.error = cfg.url ? 'No channel' : 'No connection URL';
+				instance.status(status);
+				return;
+			}
+
+			var current = client = createClient({ url: cfg.url, socket: { reconnectStrategy: retries => Math.min(retries * 500, 10000) } });
+
+			var onmessage = function(message, channel) {
+				status.received++;
+				instance.status(status, 500);
+				instance.send('output', { channel: channel, message: parse(message) });
+			};
+
+			client.on('error', function(err) {
+				status.online = false;
+				status.error = err.message || (err + '');
+				instance.status(status, 500);
+			});
+
+			client.on('ready', function() {
+				status.online = true;
+				status.error = '';
+				instance.status(status, 500);
+			});
+
+			client.connect().then(function() {
+				if (current !== client)
+					return;
+				var channels = cfg.channel.split(',').trim();
+				return cfg.pattern ? client.pSubscribe(channels, onmessage) : client.subscribe(channels, onmessage);
+			}).catch(function(err) {
+				if (current === client) {
+					status.error = err.message || (err + '');
+					instance.status(status);
+				}
+			});
+		};
+
+		instance.close = stop;
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component receives messages published to Redis channels (Redis Pub/Sub).
+
+- __Channels__: one or more channels separated by comma
+- __Pattern__: channels are patterns, e.g. `orders.*`
+
+__Output__:
+
+```js
+{
+	channel: String,
+	message: String // or Object when the message is JSON
+}
+```
+
+Publish messages with the __Redis__ component and the `PUBLISH` command.
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.url" config="required:1;camouflage:1;monospace:1" class="m">Connection URL</ui-component>
+		<ui-component name="input" path="?.channel" config="required:1;monospace:1" class="m">Channels</ui-component>
+		<ui-component name="input" path="?.pattern" config="type:checkbox">Channels are patterns</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="$CONFIG" config="template" class="block"><script type="text/html"><div class="monospace">{{ value.channel }}</div></script></ui-bind>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.received | format(0) }}</b>{{ if value.online }}<span class="green">ONLINE</span>{{ else }}<span class="red">{{ value.error || 'OFFLINE' }}</span>{{ fi }}</div>
+			</script>
+		</ui-bind>
+	</footer>
+</body>

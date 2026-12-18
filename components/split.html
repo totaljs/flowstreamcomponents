@@ -5,7 +5,7 @@
 	exports.icon = 'ti ti-strikethrough';
 	exports.group = 'Array';
 	exports.author = 'Total.js';
-	exports.version = '1';
+	exports.version = '2';
 	exports.config = { path: '' };
 	exports.inputs = [{ id: 'input', name: 'Input' }];
 	exports.outputs = [{ id: 'output', name: 'Output' } ];
@@ -13,11 +13,25 @@
 
 	exports.make = function(instance, config) {
 		instance.message = function($) {
-			var arr = config.path ? (config.path.indexOf('.') === -1 ? $.data[config.path] : U.get(config.path, $.data)) : $.data;
+
+			var arr = config.path ? ($.data && typeof($.data) === 'object' ? U.get($.data, config.path) : null) : $.data;
+
 			$.destroy();
+
 			if (arr instanceof Array && arr.length) {
-				for (var item of arr)
-					instance.send('output', item);
+
+				// Every item knows its group, so the "Join" component can put the items together again
+				var group = U.random_string(16);
+
+				for (var i = 0; i < arr.length; i++) {
+					var msg = instance.newmessage(arr[i]);
+					for (var key in $.refs) {
+						if (key !== 'pending')
+							msg.refs[key] = $.refs[key];
+					}
+					msg.repo.split = { id: group, index: i, count: arr.length };
+					msg.send('output');
+				}
 			}
 		};
 	};
@@ -78,6 +92,8 @@ __Output example__:
 	"name": "Peter Sirka"
 }
 ```
+
+Every output message contains `message.repo.split = { id: String, index: Number, count: Number }`. The __Join__ component uses it to put the processed items together again.
 </readme>
 
 <body>

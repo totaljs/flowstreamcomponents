@@ -1,0 +1,166 @@
+<script total>
+
+	exports.id = 'cache';
+	exports.name = 'Cache';
+	exports.group = 'Common';
+	exports.version = '1';
+	exports.icon = 'ti ti-history';
+	exports.author = 'Total.js';
+	exports.config = { key: '', ttl: 60, max: 1000 };
+	exports.inputs = [{ id: 'input', name: 'Input' }, { id: 'store', name: 'Store' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'miss', name: 'Miss' }];
+
+	const Crypto = require('crypto');
+
+	exports.make = function(instance, config) {
+
+		var repokey = 'cache_' + instance.id;
+		var cache = new Map();
+		var status = { items: 0, hits: 0, misses: 0 };
+
+		var refresh = function() {
+			status.items = cache.size;
+			instance.status(status, 500);
+		};
+
+		var tokey = function(data) {
+			var value = config.key ? (data && typeof(data) === 'object' ? U.get(data, config.key) : undefined) : data;
+			if (value == null)
+				return null;
+			if (typeof(value) === 'object')
+				value = JSON.stringify(value);
+			value = value + '';
+			return value.length > 200 ? Crypto.createHash('sha256').update(value).digest('hex') : value;
+		};
+
+		var clean = function() {
+			var now = Date.now();
+			for (let [key, item] of cache) {
+				if (item.expire < now)
+					cache.delete(key);
+			}
+			refresh();
+		};
+
+		var interval = setInterval(clean, 10000);
+
+		instance.message = function($) {
+
+			if ($.input === 'store') {
+
+				var key = $.repo[repokey];
+
+				// The result of the slow operation, remember it
+				if (key != null) {
+					delete $.repo[repokey];
+					cache.delete(key);
+					cache.set(key, { data: $.data, expire: Date.now() + (config.ttl > 0 ? config.ttl : 60) * 1000 });
+
+					var max = config.max > 0 ? config.max : 1000;
+					while (cache.size > max)
+						cache.delete(cache.keys().next().value);
+
+					refresh();
+				}
+
+				$.send('output');
+				return;
+			}
+
+			var key = tokey($.data);
+
+			if (key == null) {
+				status.misses++;
+				refresh();
+				$.send('miss');
+				return;
+			}
+
+			var item = cache.get(key);
+
+			if (item && item.expire >= Date.now()) {
+				status.hits++;
+				refresh();
+				$.send('output', item.data);
+				return;
+			}
+
+			if (item)
+				cache.delete(key);
+
+			$.repo[repokey] = key;
+			status.misses++;
+			refresh();
+			$.send('miss');
+		};
+
+		instance.trigger = function() {
+			cache.clear();
+			refresh();
+		};
+
+		instance.close = function() {
+			clearInterval(interval);
+			cache.clear();
+		};
+
+		refresh();
+	};
+
+</script>
+
+<readme>
+The component remembers the results of a slow operation (an HTTP request, a database query, an AI prompt) and reuses them for the same input.
+
+1. Connect the __Miss__ output to the slow operation.
+2. Connect the result of the operation to the __Store__ input.
+3. Continue from the __Output__: it sends the remembered result, or the new result after it has been stored.
+
+```
+[Input] → [Cache] —Miss→ [HTTP Request] → [Cache: Store]
+              └——Output→ ...
+```
+
+- __Key__: the property used as the cache key, e.g. `id`. Empty means the whole message.
+- __TTL__: how long a result stays in the cache (seconds).
+- __Max items__: the oldest results are removed when the cache is full.
+
+The __Clear__ button empties the cache. The cache lives in memory, so it's empty again after a restart.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.key" config="monospace:1;placeholder:the whole message">Key</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.ttl" config="type:number;format:;ricon:!s">TTL</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.max" config="type:number;format:">Max items</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<button class="button exec" data-exec="FUNC.trigger">Clear</button>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.items | format(0) }}</b>Items</div>
+				<div><b>{{ value.hits | format(0) }}</b>Hits</div>
+				<div><b>{{ value.misses | format(0) }}</b>Misses</div>
+			</script>
+		</ui-bind>
+	</footer>
+</body>

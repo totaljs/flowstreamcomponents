@@ -1,0 +1,142 @@
+<script total>
+
+	exports.id = 'cpu';
+	exports.name = 'CPU';
+	exports.group = 'Monitoring';
+	exports.version = '2';
+	exports.icon = 'ti ti-microchip';
+	exports.author = 'Total.js';
+	exports.config = { interval: 10, limit: 0, cores: false };
+	exports.inputs = [{ id: 'input', name: 'Measure' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'alert', name: 'Alert' }];
+
+	// The usage between two readings of os.cpus(): busy time / all time
+	var usage = exports.usage = function(before, after) {
+		var cores = [];
+		var busy = 0;
+		var total = 0;
+		for (let i = 0; i < after.length; i++) {
+			let a = before[i] ? before[i].times : { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 };
+			let b = after[i].times;
+			let all = (b.user - a.user) + (b.nice - a.nice) + (b.sys - a.sys) + (b.idle - a.idle) + (b.irq - a.irq);
+			let idle = b.idle - a.idle;
+			cores.push(all > 0 ? Math.round((1 - idle / all) * 1000) / 10 : 0);
+			busy += all - idle;
+			total += all;
+		}
+		return { cpu: total > 0 ? Math.round((busy / total) * 1000) / 10 : 0, cores: cores };
+	};
+
+	exports.make = function(instance, config) {
+
+		const Os = require('os');
+
+		var interval = null;
+		var last = Os.cpus();
+		var alert = false;
+
+		var measure = function($) {
+
+			var now = Os.cpus();
+			var stats = usage(last, now);
+			var load = Os.loadavg();
+			last = now;
+
+			var output = { cpu: stats.cpu, count: now.length, load: load.map(n => Math.round(n * 100) / 100), model: now[0] ? now[0].model.trim() : '' };
+
+			if (config.cores)
+				output.cores = stats.cores;
+
+			instance.status(output, 500);
+
+			if ($ && $.send)
+				$.send('output', output);
+			else
+				instance.send('output', output);
+
+			// The alert is sent once when the usage goes over the limit, and once when it is back below
+			var limit = +config.limit || 0;
+			if (limit > 0) {
+				let over = stats.cpu >= limit;
+				if (over !== alert) {
+					alert = over;
+					instance.send('alert', { alert: over, cpu: stats.cpu, limit: limit });
+				}
+			}
+		};
+
+		instance.configure = function() {
+			clearInterval(interval);
+			interval = null;
+			alert = false;
+			last = Os.cpus();
+			var seconds = +config.interval || 0;
+			if (seconds > 0)
+				interval = setInterval(measure, Math.max(seconds, 1) * 1000);
+		};
+
+		// A message measures from the last reading until now
+		instance.message = measure;
+		instance.trigger = () => measure();
+
+		instance.close = function() {
+			clearInterval(interval);
+			interval = null;
+		};
+
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component measures the CPU usage of the server in %. It works on Linux, macOS and Windows, without extra programs.
+
+__Output__ every __Interval__ seconds (0 = only on a message or the button):
+
+```js
+{
+	cpu: 12.5, // % of all cores since the last measurement
+	count: 8, // number of cores
+	load: [0.52, 0.61, 0.70], // load average 1, 5, 15 minutes (0 on Windows)
+	model: 'Intel(R) Xeon(R) ...',
+	cores: [10.2, 15.1, ...] // with "Each core"
+}
+```
+
+__Alert__: with a __Limit__ (%), `{ alert: true, cpu, limit }` is sent once when the usage goes over the limit and `{ alert: false, ... }` once when it is back below. Connect it e.g. to __Telegram__ or __Email__.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.interval" config="type:number;format:;ricon:!s">Interval</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.limit" config="type:number;format:;ricon:!%">Limit</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.cores" config="type:checkbox">Each core</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<button class="button exec" data-exec="FUNC.trigger">Measure</button>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.cpu }} %</b>CPU</div>
+				<div><b>{{ value.load[0] }}</b>Load</div>
+			</script>
+		</ui-bind>
+	</footer>
+</body>

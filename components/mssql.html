@@ -1,0 +1,222 @@
+<script total>
+
+	exports.id = 'mssql';
+	exports.name = 'SQL Server';
+	exports.group = 'Databases';
+	exports.version = '1';
+	exports.icon = 'ti ti-database';
+	exports.author = 'Total.js';
+	exports.config = { connection: '', query: '', first: false, path: '', timeout: 30 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+	exports.npm = ['mssql@11'];
+	exports.POOLS = {};
+
+	// "@name" parameters of a query, "@@ROWCOUNT" and similar are not parameters
+	var parameters = exports.parameters = function(query) {
+		var names = [];
+		var reg = /(^|[^@\w])@([a-zA-Z_][a-zA-Z0-9_]*)/g;
+		var match;
+		// Text in quotes and comments is not searched
+		var clean = (query || '').replace(/'(?:[^']|'')*'/g, "''").replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+		while ((match = reg.exec(clean)))
+			!names.includes(match[2]) && names.push(match[2]);
+		return names;
+	};
+
+	exports.make = function(instance, config) {
+
+		const SQL = require('mssql');
+
+		var conn = null;
+		var status = { queries: 0, errors: 0, error: '' };
+
+		var release = function() {
+			if (!conn)
+				return;
+			conn.count--;
+			if (!conn.count) {
+				conn.pool.then(pool => pool.close()).catch(NOOP);
+				delete exports.POOLS[conn.string];
+			}
+			conn = null;
+		};
+
+		instance.configure = function() {
+
+			var string = instance.replace(config.connection || '');
+
+			if (conn && conn.string === string)
+				return;
+
+			release();
+
+			if (!string)
+				return;
+
+			conn = exports.POOLS[string];
+
+			if (conn) {
+				conn.count++;
+				return;
+			}
+
+			var pool = new SQL.ConnectionPool(string);
+			pool.on('error', err => instance.throw(err.message));
+
+			conn = exports.POOLS[string] = { string: string, count: 1, pool: pool.connect() };
+
+			// A failed connection is tried again by the next query
+			var current = conn;
+			current.pool.catch(function(err) {
+				status.error = err.message;
+				instance.status(status, 500);
+				if (exports.POOLS[string] === current)
+					delete exports.POOLS[string];
+				if (conn === current)
+					conn = null;
+			});
+		};
+
+		instance.message = function($) {
+
+			var data = $.data;
+			var opt = data && typeof(data) === 'object' && !(data instanceof Array) ? data : {};
+
+			// The query from the settings, or { query, params } when the settings have none
+			var query = config.query || (typeof(opt.query) === 'string' ? opt.query : '');
+			var params = config.query ? opt : (opt.params && typeof(opt.params) === 'object' ? opt.params : {});
+
+			var fail = function(error) {
+				status.errors++;
+				status.error = error;
+				instance.status(status, 500);
+				$.send('error', { error: error });
+			};
+
+			if (!query) {
+				fail('No query');
+				return;
+			}
+
+			if (!conn)
+				instance.configure();
+
+			if (!conn) {
+				fail('No connection');
+				return;
+			}
+
+			conn.pool.then(function(pool) {
+
+				var request = pool.request();
+				request.timeout = (+config.timeout || 30) * 1000;
+
+				// Values are always sent as parameters, never joined into the SQL
+				for (let name of parameters(query)) {
+					let value = U.get(params, name);
+					if (value === undefined)
+						value = null;
+					if (value && typeof(value) === 'object' && !(value instanceof Date) && !(value instanceof Buffer))
+						value = JSON.stringify(value);
+					request.input(name, value);
+				}
+
+				return request.query(query);
+
+			}).then(function(result) {
+
+				var response = result.recordsets && result.recordsets.length > 1 ? result.recordsets : (result.recordset || { affected: (result.rowsAffected || []).reduce((sum, n) => sum + n, 0) });
+
+				if (config.first && response instanceof Array)
+					response = response[0] || null;
+
+				status.queries++;
+				status.error = '';
+				instance.status(status, 500);
+
+				if (config.path && data && typeof(data) === 'object') {
+					U.set(data, config.path, response);
+					response = data;
+				}
+
+				$.send('output', response);
+
+			}).catch(err => fail(err.message || (err + '')));
+		};
+
+		instance.close = release;
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component runs queries in Microsoft SQL Server and Azure SQL.
+
+__Connection string__:
+
+- `Server=sql.example.com,1433;Database=shop;User Id=flow;Password={sql_password};Encrypt=true`
+- `mssql://flow:password@sql.example.com:1433/shop?encrypt=true`
+
+Use `TrustServerCertificate=true` only for servers with a self-signed certificate in your own network.
+
+### Query in the settings (recommended)
+
+```sql
+SELECT id, name, total FROM orders WHERE customer = @customer AND created >= @from
+```
+
+The values of `@customer` and `@from` come from the message: `{ customer: 'C-100', from: '2026-01-01' }`. They are sent as parameters, never joined into the SQL, so a value can't change the query. Missing values are `NULL`, objects are sent as JSON. `@a.b` is not supported, use `@a` with `{ a: ... }`.
+
+### Query in the message
+
+When the settings have no query, the message can bring one: `{ query: 'SELECT * FROM products WHERE id = @id', params: { id: 5 } }`. Use it only when the messages come from your own flow, not from users.
+
+### Output
+
+- `SELECT`: an array of rows, with __First row__ only the first row (or `null`)
+- more `SELECT`s in one query: an array of arrays
+- `INSERT`, `UPDATE`, `DELETE`: `{ affected: Number }`
+- __Path__ puts the result into the message (e.g. `customer.orders`) instead of replacing it
+
+__Error output__: `{ error: String }`
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.connection" config="required:1;camouflage:1;monospace:1" class="m">Connection string</ui-component>
+		<div class="help m">e.g. <code>Server=localhost,1433;Database=shop;User Id=flow;Password=...;Encrypt=true</code></div>
+		<div class="m">
+			<ui-component name="input" path="?.query" config="type:multiline;monospace:1;height:120;placeholder:SELECT * FROM orders WHERE id = @id">Query</ui-component>
+		</div>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.path" config="monospace:1;placeholder:result">Path</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!s">Timeout</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.first" config="type:checkbox">First row</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.queries | format(0) }}</b>Queries</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

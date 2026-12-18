@@ -1,0 +1,475 @@
+<script total>
+
+	exports.id = 'mcpclient';
+	exports.name = 'MCP client';
+	exports.group = 'AI';
+	exports.version = '1';
+	exports.icon = 'ti ti-robot';
+	exports.author = 'Total.js';
+	exports.config = { url: '', token: '', register: true, prefix: 'mcp_', allow: '', timeout: 60 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+
+	const VERSION = '2025-06-18';
+
+	// Reads JSON-RPC messages from a JSON body or from Server-Sent Events
+	var readmessages = function(type, text) {
+
+		if (type.indexOf('text/event-stream') === -1) {
+			var json = text ? JSON.parse(text) : null;
+			return json == null ? [] : json instanceof Array ? json : [json];
+		}
+
+		var output = [];
+		for (let block of text.split(/\r?\n\r?\n/)) {
+			let data = [];
+			for (let line of block.split(/\r?\n/)) {
+				if (line.startsWith('data:'))
+					data.push(line.substring(5).replace(/^ /, ''));
+			}
+			if (data.length) {
+				try {
+					output.push(JSON.parse(data.join('\n')));
+				} catch (e) {}
+			}
+		}
+		return output;
+	};
+
+	exports.make = function(instance, config) {
+
+		var session = null;
+		var initialized = null;
+		var counter = 0;
+		var actions = [];
+		var tools = [];
+		var status = { online: false, tools: 0, calls: 0, error: '' };
+
+		var refresh = function() {
+			status.tools = tools.length;
+			instance.status(status, 500);
+		};
+
+		var post = function(cfg, body, callback) {
+
+			var target;
+
+			try {
+				target = new URL(cfg.url);
+			} catch (e) {
+				callback(new Error('Invalid MCP server URL'));
+				return;
+			}
+
+			if (target.protocol !== 'https:' && target.protocol !== 'http:') {
+				callback(new Error('Invalid MCP server URL'));
+				return;
+			}
+
+			var data = Buffer.from(JSON.stringify(body), 'utf8');
+			var headers = { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream', 'content-length': data.length };
+
+			if (cfg.token)
+				headers.authorization = 'Bearer ' + cfg.token;
+
+			if (session)
+				headers['mcp-session-id'] = session;
+
+			if (body.method !== 'initialize')
+				headers['mcp-protocol-version'] = VERSION;
+
+			var done = false;
+			var finish = function(err, res, messages) {
+				if (!done) {
+					done = true;
+					callback(err, res, messages);
+				}
+			};
+
+			var req = require(target.protocol === 'http:' ? 'http' : 'https').request(target, { method: 'POST', headers: headers, timeout: (+cfg.timeout || 60) * 1000 }, function(res) {
+
+				var chunks = [];
+				var size = 0;
+				var id = body.id;
+				var sse = (res.headers['content-type'] || '').indexOf('text/event-stream') !== -1;
+
+				res.on('data', function(chunk) {
+					size += chunk.length;
+					if (size > 20 * 1024 * 1024) {
+						req.destroy();
+						finish(new Error('The response is too large'));
+						return;
+					}
+					chunks.push(chunk);
+					// A stream can stay open, the answer with our ID is enough
+					if (sse && id != null) {
+						let messages = readmessages('text/event-stream', Buffer.concat(chunks).toString('utf8'));
+						if (messages.some(msg => msg.id === id && (msg.result !== undefined || msg.error !== undefined))) {
+							res.destroy();
+							finish(null, res, messages);
+						}
+					}
+				});
+
+				res.on('end', function() {
+					var text = Buffer.concat(chunks).toString('utf8');
+					var messages;
+					try {
+						messages = readmessages(res.headers['content-type'] || '', text);
+					} catch (e) {
+						finish(new Error(res.statusCode >= 300 ? ('HTTP ' + res.statusCode) : 'Invalid response'), res);
+						return;
+					}
+					finish(null, res, messages);
+				});
+
+				res.on('error', err => finish(err));
+			});
+
+			req.on('timeout', () => req.destroy(new Error('Timeout')));
+			req.on('error', err => finish(err));
+			req.end(data);
+		};
+
+		var rpc = function(cfg, method, params, callback, retried) {
+
+			var id = ++counter;
+
+			post(cfg, { jsonrpc: '2.0', id: id, method: method, params: params || {} }, function(err, res, messages) {
+
+				if (err) {
+					callback(err);
+					return;
+				}
+
+				// The session expired, a new one is made once
+				if (res.statusCode === 404 && session && !retried) {
+					session = null;
+					initialized = null;
+					connect(cfg, function(err) {
+						if (err)
+							callback(err);
+						else
+							rpc(cfg, method, params, callback, true);
+					});
+					return;
+				}
+
+				var msg = (messages || []).find(item => item.id === id);
+
+				if (res.statusCode >= 300 && !msg) {
+					callback(new Error(res.statusCode === 401 ? 'Unauthorized' : ('HTTP ' + res.statusCode)));
+					return;
+				}
+
+				if (!msg) {
+					callback(new Error('No response'));
+					return;
+				}
+
+				if (msg.error) {
+					callback(new Error(msg.error.message || 'MCP error'));
+					return;
+				}
+
+				callback(null, msg.result, res);
+			});
+		};
+
+		var connect = function(cfg, callback) {
+
+			if (initialized) {
+				callback(null);
+				return;
+			}
+
+			var id = ++counter;
+			var params = { protocolVersion: VERSION, capabilities: {}, clientInfo: { name: 'Total.js Flow', version: '1.0.0' } };
+
+			post(cfg, { jsonrpc: '2.0', id: id, method: 'initialize', params: params }, function(err, res, messages) {
+
+				if (err) {
+					callback(err);
+					return;
+				}
+
+				var msg = (messages || []).find(item => item.id === id);
+
+				if (!msg || msg.error || res.statusCode >= 300) {
+					callback(new Error(msg && msg.error ? msg.error.message : res.statusCode === 401 ? 'Unauthorized' : ('HTTP ' + res.statusCode)));
+					return;
+				}
+
+				session = res.headers['mcp-session-id'] || null;
+				initialized = msg.result || {};
+
+				post(cfg, { jsonrpc: '2.0', method: 'notifications/initialized' }, () => callback(null));
+			});
+		};
+
+		var listtools = function(cfg, callback) {
+
+			var list = [];
+
+			var next = function(cursor) {
+				rpc(cfg, 'tools/list', cursor ? { cursor: cursor } : {}, function(err, result) {
+					if (err) {
+						callback(err);
+						return;
+					}
+					for (let tool of (result.tools || []))
+						list.push(tool);
+					if (result.nextCursor && list.length < 1000)
+						next(result.nextCursor);
+					else
+						callback(null, list);
+				});
+			};
+
+			next();
+		};
+
+		var calltool = function(cfg, name, args, callback) {
+			connect(cfg, function(err) {
+				if (err) {
+					callback(err);
+					return;
+				}
+				rpc(cfg, 'tools/call', { name: name, arguments: args || {} }, function(err, result) {
+					if (err) {
+						callback(err);
+						return;
+					}
+					status.calls++;
+					refresh();
+					var output = {};
+					output.tool = name;
+					output.content = result.content || [];
+					output.text = output.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+					output.structured = result.structuredContent;
+					output.error = result.isError ? (output.text || 'Tool error') : undefined;
+					callback(null, output);
+				});
+			});
+		};
+
+		var unregister = function() {
+			for (let action of actions)
+				action.remove && action.remove();
+			actions = [];
+		};
+
+		// Every tool of the server becomes a Total.js Action, so the "AI Agent" component can use it
+		var register = function(cfg) {
+
+			unregister();
+
+			if (!cfg.register || typeof(NEWACTION) !== 'function' || !F.is5)
+				return;
+
+			var allow = (cfg.allow || '').split(',').trim();
+
+			for (let tool of tools) {
+
+				if (allow.length && !allow.includes(tool.name))
+					continue;
+
+				let name = ((cfg.prefix || '') + tool.name).replace(/[^a-zA-Z0-9_]/g, '_').substring(0, 64);
+				let schema = tool.inputSchema && typeof(tool.inputSchema) === 'object' ? tool.inputSchema : { type: 'object', properties: {} };
+
+				let action = NEWACTION(name, {
+					name: name,
+					istool: true,
+					summary: tool.description || tool.title || tool.name,
+					action: function($) {
+						calltool(instance.replace(config), tool.name, $.payload || $.model || {}, function(err, output) {
+							if (err)
+								$.invalid(err.message);
+							else if (output.error)
+								$.invalid(output.error);
+							else
+								$.callback(output.structured || output.text);
+						});
+					}
+				});
+
+				// The "AI Agent" reads the JSON Schema of the tool from "jsinput"
+				action.jsinput = {
+					properties: schema.properties || {},
+					required: schema.required || [],
+					toAITool: function(id) {
+						return { type: 'function', function: { name: id, description: action.summary, parameters: schema } };
+					},
+					transform: function(value) {
+						return { response: value && typeof(value) === 'object' ? value : {} };
+					}
+				};
+
+				actions.push(action);
+			}
+		};
+
+		instance.configure = function() {
+
+			var cfg = instance.replace(config);
+
+			session = null;
+			initialized = null;
+			tools = [];
+			unregister();
+
+			if (!cfg.url) {
+				status.online = false;
+				status.error = 'No MCP server URL';
+				refresh();
+				return;
+			}
+
+			connect(cfg, function(err) {
+				if (err) {
+					status.online = false;
+					status.error = err.message;
+					refresh();
+					return;
+				}
+				listtools(cfg, function(err, list) {
+					status.online = !err;
+					status.error = err ? err.message : '';
+					tools = list || [];
+					register(cfg);
+					refresh();
+				});
+			});
+		};
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data && typeof($.data) === 'object' ? $.data : {};
+
+			if (data.method === 'tools/list') {
+				connect(cfg, function(err) {
+					if (err) {
+						$.send('error', { error: err.message });
+						return;
+					}
+					listtools(cfg, function(err, list) {
+						if (err)
+							$.send('error', { error: err.message });
+						else
+							$.send('output', list.map(tool => ({ name: tool.name, description: tool.description || '', schema: tool.inputSchema })));
+					});
+				});
+				return;
+			}
+
+			if (!data.tool || typeof(data.tool) !== 'string') {
+				$.send('error', { error: 'No tool name' });
+				return;
+			}
+
+			calltool(cfg, data.tool, data.arguments, function(err, output) {
+				if (err)
+					$.send('error', { error: err.message, tool: data.tool });
+				else if (output.error)
+					$.send('error', output);
+				else
+					$.send('output', output);
+			});
+		};
+
+		instance.close = function() {
+			unregister();
+			// Ends the session on the server
+			if (session && config.url) {
+				var cfg = instance.replace(config);
+				try {
+					var target = new URL(cfg.url);
+					var headers = { 'mcp-session-id': session, 'mcp-protocol-version': VERSION };
+					if (cfg.token)
+						headers.authorization = 'Bearer ' + cfg.token;
+					require(target.protocol === 'http:' ? 'http' : 'https').request(target, { method: 'DELETE', headers: headers, timeout: 5000 }).on('error', NOOP).end();
+				} catch (e) {}
+			}
+			session = null;
+		};
+
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component connects to an MCP server (Model Context Protocol, Streamable HTTP) and uses its tools.
+
+### Tools for the AI Agent
+
+With __Register tools for AI Agent__, every tool of the server becomes a Total.js Action named __Prefix__ + tool name (e.g. `mcp_search`). Choose these tools in the __AI Agent__ component like any other tool. __Allowed tools__ (comma separated) registers only some of them.
+
+### Calling a tool directly
+
+__Input__:
+
+```js
+{ tool: 'search', arguments: { query: 'invoice' } } // calls a tool
+{ method: 'tools/list' } // lists the tools
+```
+
+__Output__:
+
+```js
+{
+	tool: String,
+	content: [Object], // MCP content (text, image, resource...)
+	text: String, // all text parts together
+	structured: Object // structured result, when the tool returns one
+}
+```
+
+__Error output__: `{ error: String, tool: String }`, also when the tool reports an error.
+
+The token is sent as `Authorization: Bearer ...` and supports variables, e.g. `{mcp_token}`. Registering tools needs Total.js 5.
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.url" config="required:1;monospace:1;placeholder:https://example.com/mcp" class="m">MCP server URL</ui-component>
+		<div class="row">
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.token" config="camouflage:1;monospace:1">Token</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!s">Timeout</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.register" config="type:checkbox" class="m">Register tools for AI Agent</ui-component>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.prefix" config="monospace:1">Prefix</ui-component>
+			</div>
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.allow" config="monospace:1;placeholder:all tools">Allowed tools</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.tools | format(0) }}</b>{{ if value.online }}<span class="green">ONLINE</span>{{ else }}<span class="red">OFFLINE</span>{{ fi }} · Tools</div>
+				<div><b>{{ value.calls | format(0) }}</b>Calls</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

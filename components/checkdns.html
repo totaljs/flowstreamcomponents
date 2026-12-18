@@ -1,0 +1,178 @@
+<script total>
+
+	exports.id = 'checkdns';
+	exports.name = 'Check DNS';
+	exports.group = 'Checks';
+	exports.version = '1';
+	exports.icon = 'ti ti-sitemap';
+	exports.author = 'Total.js';
+	exports.config = { host: '', type: 'A', expected: '', server: '', timeout: 5000, error: 'DNS {0}: {1}' };
+	exports.inputs = [{ id: 'input', name: 'Test' }];
+	exports.outputs = [{ id: 'output', name: 'Valid' }, { id: 'error', name: 'Error' }];
+
+	const TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'CAA', 'SRV', 'PTR', 'SOA'];
+
+	// Every record as one text, so it can be compared with the expected value
+	var totext = exports.totext = function(type, record) {
+		switch (type) {
+			case 'MX':
+				return record.priority + ' ' + record.exchange;
+			case 'TXT':
+				return record instanceof Array ? record.join('') : record + '';
+			case 'SRV':
+				return record.priority + ' ' + record.weight + ' ' + record.port + ' ' + record.name;
+			case 'CAA':
+				return (record.critical || 0) + ' ' + Object.keys(record).filter(key => key !== 'critical').map(key => key + ' "' + record[key] + '"').join(' ');
+			case 'SOA':
+				return record.nsname + ' ' + record.hostmaster + ' ' + record.serial;
+			default:
+				return record + '';
+		}
+	};
+
+	// "v=spf1 include:_spf.example.com", several values separated by "|", "*" at the end matches the beginning
+	var matches = exports.matches = function(records, expected) {
+		var missing = [];
+		for (let value of expected.split('|').map(item => item.trim()).filter(Boolean)) {
+			let prefix = value.endsWith('*');
+			let search = (prefix ? value.substring(0, value.length - 1) : value).toLowerCase().replace(/\.$/, '');
+			let found = records.some(function(record) {
+				record = record.toLowerCase().replace(/\.$/, '');
+				return prefix ? record.startsWith(search) : record === search;
+			});
+			!found && missing.push(value);
+		}
+		return missing;
+	};
+
+	exports.make = function(instance, config) {
+
+		const Dns = require('node:dns');
+
+		var status = {};
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+			var opt = data && typeof(data) === 'object' ? data : {};
+			var host = (opt.host || (typeof(data) === 'string' ? data : '') || cfg.host || '').replace(/^[a-z]+:\/\//i, '').replace(/[/:].*$/, '').trim().replace(/\.$/, '');
+			var type = (opt.type || cfg.type || 'A').toUpperCase();
+			var expected = opt.expected != null ? (opt.expected + '') : (cfg.expected || '');
+			var started = Date.now();
+
+			var fail = function(reason, records) {
+				status = { host: host, type: type, ok: false, error: reason };
+				instance.status(status);
+				$.send('error', { host: host, type: type, records: records || [], error: (cfg.error || '{1}').format(host + ' ' + type, reason) });
+			};
+
+			if (!host) {
+				fail('No host');
+				return;
+			}
+
+			if (!TYPES.includes(type)) {
+				fail('Unsupported record type');
+				return;
+			}
+
+			// "type === PTR" checks the name of an IP address
+			var resolver = new Dns.Resolver({ timeout: +cfg.timeout || 5000, tries: 2 });
+
+			if (cfg.server) {
+				try {
+					resolver.setServers(cfg.server.split(',').map(item => item.trim()).filter(Boolean));
+				} catch (e) {
+					fail('Invalid DNS server');
+					return;
+				}
+			}
+
+			var done = function(err, response) {
+
+				if (err) {
+					fail(err.code === 'ENOTFOUND' || err.code === 'ENODATA' ? 'no ' + type + ' record' : err.code === 'ETIMEOUT' ? 'timeout' : err.code === 'ESERVFAIL' ? 'the DNS server failed' : (err.message || err.code));
+					return;
+				}
+
+				var records = (type === 'SOA' ? [response] : response || []).map(record => totext(type, record));
+
+				if (expected) {
+					let missing = matches(records, expected);
+					if (missing.length) {
+						fail('expected ' + missing.join(', ') + ', found ' + (records.join(', ') || 'nothing'), records);
+						return;
+					}
+				}
+
+				status = { host: host, type: type, ok: true, records: records.length };
+				instance.status(status);
+				$.send('output', { host: host, type: type, records: records, time: Date.now() - started });
+			};
+
+			if (type === 'PTR')
+				resolver.reverse(host, done);
+			else
+				resolver.resolve(host, type, done);
+		};
+	};
+
+</script>
+
+<readme>
+The component checks DNS records, e.g. that the domain points to your server, that the MX and SPF records for mail are right, or that a change has spread.
+
+__Input__: a host name, `{ host: String, type: String, expected: String }`, or anything else to check the configured host.
+
+__Types__: `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`, `CAA`, `SRV`, `SOA`, `PTR` (the host is an IP address).
+
+__Expected__: values which must be among the records, separated by `|`. A `*` at the end matches the beginning of a record. Upper and lower case and the final dot don't matter.
+
+- A: `51.68.1.10`
+- MX: `10 mx1.example.com|20 mx2.example.com`
+- TXT: `v=spf1 include:_spf.example.com*`
+
+__Output "Valid"__: `{ host, type, records: [String], time: Number }`
+
+__Output "Error"__: `{ host, type, records, error }` when a record is missing, doesn't match or the DNS server doesn't answer.
+
+__DNS server__: e.g. `1.1.1.1` or `8.8.8.8, 9.9.9.9`. Empty = the servers of the system.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.host" config="monospace:1;placeholder:example.com">Host</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.type" config="type:select;required:1;dirsource:A|A,AAAA|AAAA,CNAME|CNAME,MX|MX,TXT|TXT,NS|NS,CAA|CAA,SRV|SRV,SOA|SOA,PTR|PTR">Type</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!ms">Timeout</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.expected" config="monospace:1;placeholder:51.68.1.10" class="m">Expected</ui-component>
+		<ui-component name="input" path="?.server" config="monospace:1;placeholder:1.1.1.1" class="m">DNS server</ui-component>
+		<ui-component name="input" path="?.error" config="monospace:1;required:1">Error message format</ui-component>
+		<div class="help"><code>{0}</code> host and type, <code>{1}</code> reason</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				{{ if value.ok }}<div class="badge badge-green" style="width:100%">{{ value.host }} {{ value.type }} · {{ value.records }}</div>{{ else }}<div class="red">{{ value.host }} {{ value.type }}: {{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

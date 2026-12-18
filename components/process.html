@@ -1,0 +1,213 @@
+<script total>
+
+	exports.id = 'process';
+	exports.name = 'Process';
+	exports.group = 'Monitoring';
+	exports.version = '2';
+	exports.icon = 'ti ti-chart-bar';
+	exports.author = 'Total.js';
+	exports.config = { interval: 60, name: '', exact: false };
+	exports.inputs = [{ id: 'input', name: 'Measure' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'alert', name: 'Alert' }, { id: 'error', name: 'Error' }];
+
+	const MB = 1024 * 1024;
+
+	var round = n => Math.round(n * 100) / 100;
+
+	// "ps -A -o pid=,pcpu=,rss=,etime=,comm=" (Linux, macOS)
+	var parseps = exports.parseps = function(text) {
+		var output = [];
+		for (let line of (text || '').split('\n')) {
+			let match = line.trim().match(/^(\d+)\s+([\d.,]+)\s+(\d+)\s+(\S+)\s+(.+)$/);
+			if (match)
+				output.push({ pid: +match[1], cpu: +match[2].replace(',', '.'), memory: +match[3] * 1024, uptime: match[4], name: match[5].trim().split('/').pop() });
+		}
+		return output;
+	};
+
+	// "tasklist /fo csv /nh" (Windows)
+	var parsetasklist = exports.parsetasklist = function(text) {
+		var output = [];
+		for (let line of (text || '').split(/\r?\n/)) {
+			let cols = line.match(/"([^"]*)"/g);
+			if (cols && cols.length >= 5) {
+				cols = cols.map(col => col.substring(1, col.length - 1));
+				output.push({ pid: +cols[1], cpu: null, memory: +cols[4].replace(/[^\d]/g, '') * 1024, uptime: null, name: cols[0] });
+			}
+		}
+		return output;
+	};
+
+	// "1-02:03:04", "02:03:04" or "03:04" → seconds
+	var seconds = exports.seconds = function(value) {
+		if (!value)
+			return null;
+		var days = 0;
+		var index = value.indexOf('-');
+		if (index !== -1) {
+			days = +value.substring(0, index);
+			value = value.substring(index + 1);
+		}
+		var parts = value.split(':').map(Number).reverse();
+		return days * 86400 + (parts[0] || 0) + (parts[1] || 0) * 60 + (parts[2] || 0) * 3600;
+	};
+
+	exports.make = function(instance, config) {
+
+		const Child = require('child_process');
+		const Fs = require('fs');
+
+		var interval = null;
+		var running = null;
+
+		var list = function(callback) {
+			// No shell: nothing from the settings gets into a command
+			if (process.platform === 'win32')
+				Child.execFile('tasklist', ['/fo', 'csv', '/nh'], { timeout: 10000, maxBuffer: 10 * MB, windowsHide: true }, (err, stdout) => callback(err, err ? null : parsetasklist(stdout)));
+			else
+				Child.execFile('ps', ['-A', '-o', 'pid=,pcpu=,rss=,etime=,comm='], { timeout: 10000, maxBuffer: 10 * MB }, (err, stdout) => callback(err, err ? null : parseps(stdout)));
+		};
+
+		var measure = function($) {
+
+			var name = ($ && $.data && typeof($.data) === 'object' && $.data.name ? $.data.name : config.name || '') + '';
+			var send = (output, data) => $ && $.send ? $.send(output, data) : instance.send(output, data);
+
+			if (!name) {
+				$ && $.destroy && $.destroy();
+				instance.status({ error: 'No process name' }, 500);
+				return;
+			}
+
+			list(function(err, items) {
+
+				if (err) {
+					send('error', { error: err.message || (err + '') });
+					return;
+				}
+
+				var search = name.toLowerCase();
+				var found = items.filter(item => item.pid !== process.pid && (config.exact ? item.name.toLowerCase() === search || item.name.toLowerCase() === search + '.exe' : item.name.toLowerCase().indexOf(search) !== -1));
+				var output = { name: name, count: found.length, running: found.length > 0, cpu: 0, memory: 0, pids: found.map(item => item.pid).slice(0, 100) };
+
+				for (let item of found) {
+					if (item.cpu != null)
+						output.cpu += item.cpu;
+					output.memory += item.memory;
+				}
+
+				output.cpu = process.platform === 'win32' ? null : round(output.cpu);
+				output.memory = round(output.memory / MB);
+
+				var oldest = found.map(item => seconds(item.uptime)).filter(n => n != null);
+				if (oldest.length)
+					output.uptime = Math.max.apply(null, oldest);
+
+				// Open files are known only on Linux and only for own processes
+				if (process.platform === 'linux' && found.length) {
+					let files = 0;
+					let known = false;
+					for (let item of found) {
+						try {
+							files += Fs.readdirSync('/proc/' + item.pid + '/fd').length;
+							known = true;
+						} catch (e) {}
+					}
+					if (known)
+						output.files = files;
+				}
+
+				instance.status(output, 500);
+				send('output', output);
+
+				// The alert tells when the process stops and when it runs again
+				if (running !== null && running !== output.running)
+					instance.send('alert', { alert: !output.running, name: name, running: output.running });
+				running = output.running;
+			});
+		};
+
+		instance.configure = function() {
+			clearInterval(interval);
+			interval = null;
+			running = null;
+			var value = +config.interval || 0;
+			if (value > 0)
+				interval = setInterval(measure, Math.max(value, 1) * 1000);
+			setImmediate(measure);
+		};
+
+		instance.message = measure;
+		instance.trigger = () => measure();
+
+		instance.close = function() {
+			clearInterval(interval);
+			interval = null;
+		};
+
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component watches processes by name, e.g. `nginx`, `postgres`, `node`. It works on Linux, macOS and Windows.
+
+__Output__ every __Interval__ seconds (0 = only on a message or the button):
+
+```js
+{
+	name: 'nginx',
+	running: true,
+	count: 5, // processes with this name
+	cpu: 0.5, // % (a sum of all processes, not on Windows)
+	memory: 45.3, // MB
+	uptime: 86400, // seconds since the oldest process started (not on Windows)
+	files: 343, // open files (Linux, own processes only)
+	pids: [1201, 1202]
+}
+```
+
+__Alert__: `{ alert: true, name, running: false }` once when all processes with the name stop, `{ alert: false, running: true }` once when they run again.
+
+__Name__ is a part of the program name (e.g. `postgres` finds `postgres` and `postgresql`), __Exact name__ needs the whole name. A message `{ name: 'redis' }` checks another process.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.name" config="required:1;monospace:1;placeholder:nginx">Name</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.interval" config="type:number;format:;ricon:!s">Interval</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.exact" config="type:checkbox">Exact name</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<button class="button exec" data-exec="FUNC.trigger">Measure</button>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				{{ if value.error }}
+				<div class="red">{{ value.error }}</div>
+				{{ else }}
+				<div>{{ if value.running }}<span class="green">RUNNING</span>{{ else }}<span class="red">STOPPED</span>{{ fi }}</div>
+				<div><b>{{ value.count }}</b>Processes</div>
+				<div><b>{{ value.memory | format(0) }} MB</b>Memory</div>
+				{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

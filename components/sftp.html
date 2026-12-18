@@ -1,0 +1,420 @@
+<script total>
+
+	exports.id = 'sftp';
+	exports.name = 'SFTP';
+	exports.group = 'Files';
+	exports.version = '1';
+	exports.icon = 'ti ti-server';
+	exports.author = 'Total.js';
+	exports.config = { host: '', port: 22, username: '', password: '', privatekey: '', passphrase: '', fingerprint: '', operation: 'list', path: '/', root: '', output: 'buffer', maxsize: 50, timeout: 20 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+	exports.npm = ['ssh2@1'];
+
+	const Crypto = require('crypto');
+
+	// "SHA256:base64" like "ssh-keygen -lf" shows it
+	var fingerprint = exports.fingerprint = function(key) {
+		return 'SHA256:' + Crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
+	};
+
+	var remotepath = exports.remotepath = function(base, path) {
+		var output = (path == null || path === '' ? (base || '/') : (path + '').startsWith('/') ? (path + '') : ((base || '/').replace(/\/+$/, '') + '/' + path));
+		return output.replace(/\/{2,}/g, '/') || '/';
+	};
+
+	exports.make = function(instance, config) {
+
+		const { Client } = require('ssh2');
+		const Fs = require('fs');
+		const Path = require('path');
+
+		var status = { done: 0, errors: 0, fingerprint: '', error: '' };
+
+		var inroot = function(root, filename) {
+			if (!root || !filename || typeof(filename) !== 'string')
+				return null;
+			var base = Path.resolve(root);
+			var target = Path.resolve(base, filename);
+			return target !== base && target.startsWith(base + Path.sep) ? target : null;
+		};
+
+		// One connection per message: SFTP is used rarely in flows and an idle connection would only break
+		var connect = function(cfg, callback) {
+
+			var conn = new Client();
+			var done = false;
+			var hostfingerprint = '';
+			var rejected = false;
+
+			var finish = function(err, sftp) {
+				if (done)
+					return;
+				done = true;
+				if (err)
+					conn.end();
+				callback(err, sftp, conn);
+			};
+
+			var options = {};
+			options.host = cfg.host;
+			options.port = +cfg.port || 22;
+			options.username = cfg.username;
+			options.readyTimeout = (+cfg.timeout || 20) * 1000;
+			options.hostVerifier = function(key) {
+				hostfingerprint = fingerprint(key);
+				status.fingerprint = hostfingerprint;
+				var expected = (cfg.fingerprint || '').trim().replace(/=+$/, '');
+				// Without a fingerprint the first connection is accepted and the fingerprint is shown in the status
+				rejected = !(!expected || expected === hostfingerprint || 'SHA256:' + expected === hostfingerprint);
+				return !rejected;
+			};
+
+			if (cfg.privatekey) {
+				options.privateKey = cfg.privatekey.replace(/\\n/g, '\n');
+				if (cfg.passphrase)
+					options.passphrase = cfg.passphrase;
+			}
+
+			if (cfg.password)
+				options.password = cfg.password;
+
+			conn.on('ready', function() {
+				conn.sftp(function(err, sftp) {
+					finish(err, sftp);
+				});
+			});
+
+			conn.on('error', function(err) {
+				finish(new Error(rejected ? ('The fingerprint of the server is ' + hostfingerprint + ', not the configured one') : (err.message || (err + ''))));
+			});
+
+			try {
+				conn.connect(options);
+			} catch (e) {
+				finish(e);
+			}
+		};
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+			var opt = data && typeof(data) === 'object' && !(data instanceof Buffer) ? data : {};
+			var operation = opt.operation || cfg.operation;
+			var path = remotepath(cfg.path, opt.path != null ? opt.path : typeof(data) === 'string' && operation !== 'put' ? data : '');
+			var maxsize = (+cfg.maxsize || 50) * 1024 * 1024;
+
+			var fail = function(error) {
+				status.errors++;
+				status.error = error;
+				instance.status(status, 500);
+				$.send('error', { error: error, operation: operation, path: path });
+			};
+
+			if (!cfg.host || !cfg.username) {
+				fail('No host or user name');
+				return;
+			}
+
+			if (!['list', 'get', 'put', 'delete', 'mkdir', 'rename', 'stat'].includes(operation)) {
+				fail('Unsupported operation');
+				return;
+			}
+
+			connect(cfg, function(err, sftp, conn) {
+
+				if (err) {
+					fail(err.message);
+					return;
+				}
+
+				var ended = false;
+				var end = function(err, response) {
+					// Closing the connection can still raise errors of open streams: only the first result counts
+					if (ended)
+						return;
+					ended = true;
+					conn.end();
+					if (err) {
+						fail(err.code === 2 ? 'No such file' : err.code === 3 ? 'Permission denied' : (err.message || (err + '')));
+						return;
+					}
+					status.done++;
+					status.error = '';
+					instance.status(status, 500);
+					$.send('output', response);
+				};
+
+				switch (operation) {
+
+					case 'list':
+						sftp.readdir(path, function(err, list) {
+							if (err) {
+								end(err);
+								return;
+							}
+							var items = list.map(item => ({
+								name: item.filename,
+								path: remotepath(path, item.filename),
+								type: item.attrs.isDirectory() ? 'directory' : item.attrs.isSymbolicLink() ? 'link' : 'file',
+								size: item.attrs.size,
+								modified: new Date(item.attrs.mtime * 1000)
+							}));
+							items.sort((a, b) => a.name.localeCompare(b.name));
+							end(null, items);
+						});
+						return;
+
+					case 'stat':
+						sftp.stat(path, function(err, attrs) {
+							end(err, attrs ? { path: path, type: attrs.isDirectory() ? 'directory' : 'file', size: attrs.size, modified: new Date(attrs.mtime * 1000) } : null);
+						});
+						return;
+
+					case 'get':
+						sftp.stat(path, function(err, attrs) {
+
+							if (err) {
+								end(err);
+								return;
+							}
+
+							if (attrs.size > maxsize) {
+								end(new Error('The file is larger than the limit'));
+								return;
+							}
+
+							var chunks = [];
+							var size = 0;
+							var stream = sftp.createReadStream(path);
+
+							stream.on('data', function(chunk) {
+								size += chunk.length;
+								if (size > maxsize) {
+									stream.destroy();
+									end(new Error('The file is larger than the limit'));
+									return;
+								}
+								chunks.push(chunk);
+							});
+
+							stream.on('error', end);
+							stream.on('end', function() {
+
+								if (size > maxsize)
+									return;
+
+								var buffer = Buffer.concat(chunks);
+								var response = { path: path, name: path.split('/').pop(), size: buffer.length };
+
+								switch (cfg.output) {
+									case 'text':
+										response.data = buffer.toString('utf8');
+										break;
+									case 'base64':
+										response.data = buffer.toString('base64');
+										break;
+									case 'file':
+										let target = inroot(cfg.root, opt.target || response.name);
+										if (!target) {
+											end(new Error('The target is outside the root directory'));
+											return;
+										}
+										try {
+											Fs.mkdirSync(Path.dirname(target), { recursive: true });
+											Fs.writeFileSync(target, buffer);
+										} catch (e) {
+											end(e);
+											return;
+										}
+										response.filename = Path.relative(Path.resolve(cfg.root), target);
+										break;
+									default:
+										response.data = buffer;
+										break;
+								}
+
+								end(null, response);
+							});
+						});
+						return;
+
+					case 'put':
+
+						var buffer = null;
+
+						try {
+							if (data instanceof Buffer)
+								buffer = data;
+							else if (opt.data instanceof Buffer)
+								buffer = opt.data;
+							else if (typeof(opt.data) === 'string')
+								buffer = Buffer.from(opt.data, opt.encoding === 'base64' ? 'base64' : 'utf8');
+							else if (opt.data != null)
+								buffer = Buffer.from(JSON.stringify(opt.data), 'utf8');
+							else if (opt.filename) {
+								let filename = inroot(cfg.root, opt.filename);
+								if (!filename)
+									throw new Error('The file is outside the root directory');
+								buffer = Fs.readFileSync(filename);
+							}
+						} catch (e) {
+							end(e);
+							return;
+						}
+
+						if (!buffer) {
+							end(new Error('No data'));
+							return;
+						}
+
+						if (buffer.length > maxsize) {
+							end(new Error('The file is larger than the limit'));
+							return;
+						}
+
+						// A folder as the path gets the name of the local file
+						if (path.endsWith('/'))
+							path += opt.name || (opt.filename ? Path.basename(opt.filename) : ('file_' + Date.now()));
+
+						var writer = sftp.createWriteStream(path);
+						writer.on('error', end);
+						writer.on('close', () => end(null, { path: path, size: buffer.length }));
+						writer.end(buffer);
+						return;
+
+					case 'delete':
+						sftp.unlink(path, err => end(err, { path: path }));
+						return;
+
+					case 'mkdir':
+						sftp.mkdir(path, function(err) {
+							// An existing folder is fine
+							if (err && err.code === 4) {
+								sftp.stat(path, (e, attrs) => end(attrs && attrs.isDirectory() ? null : err, { path: path }));
+								return;
+							}
+							end(err, { path: path });
+						});
+						return;
+
+					case 'rename':
+						if (!opt.to) {
+							end(new Error('No new name ("to")'));
+							return;
+						}
+						var to = remotepath(cfg.path, opt.to);
+						sftp.rename(path, to, err => end(err, { path: path, to: to }));
+						return;
+				}
+			});
+		};
+
+		instance.status(status);
+	};
+
+</script>
+
+<readme>
+The component works with files on an SFTP server (SSH), e.g. bank files, exports for partners, backups.
+
+__Operations__ (the message can choose one with `operation`):
+
+- __List__: `{ path: '/in' }` → `[{ name, path, type: 'file'|'directory'|'link', size, modified }]`
+- __Get__: `{ path: '/in/report.csv' }` → `{ path, name, size, data }`. The output __File__ saves the file inside the __Root directory__ (name in `target`).
+- __Put__: `{ path: '/out/report.csv', data: Buffer|String|Object }` or `{ path: '/out/', filename: 'local.csv' }` (a file inside the __Root directory__). A Buffer as the message is uploaded to __Path__.
+- __Delete__: `{ path: '/in/old.csv' }`
+- __Make folder__: `{ path: '/out/2026' }`
+- __Rename / move__: `{ path: '/in/a.csv', to: '/done/a.csv' }`
+- __Info__: `{ path }` → `{ path, type, size, modified }`
+
+A relative path is joined with the __Path__ from the settings. A string as the message is the path.
+
+__Errors__ go to the __Error__ output: `{ error, operation, path }`.
+
+### Security
+
+- Sign in with a password or a private key (OpenSSH or PEM, with an optional passphrase). Use variables for secrets, e.g. `{sftp_password}`.
+- __Server fingerprint__ protects against a fake server. Leave it empty for the first connection: the status shows the fingerprint of the server (`SHA256:...`). Compare it with the fingerprint from your provider and copy it into the settings.
+- __Max. size__ limits downloaded and uploaded files.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.host" config="required:1;monospace:1">Host</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.port" config="type:number;format:">Port</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.username" config="required:1;monospace:1">User name</ui-component>
+			</div>
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.password" config="camouflage:1;monospace:1">Password</ui-component>
+			</div>
+		</div>
+		<div class="m">
+			<ui-component name="input" path="?.privatekey" config="type:multiline;monospace:1;height:80;placeholder:-----BEGIN OPENSSH PRIVATE KEY-----">Private key</ui-component>
+		</div>
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.passphrase" config="camouflage:1;monospace:1">Passphrase</ui-component>
+			</div>
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.fingerprint" config="monospace:1;placeholder:SHA256\:...">Server fingerprint</ui-component>
+			</div>
+		</div>
+		<hr />
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.operation" config="type:select;required:1;dirsource:list|List,get|Get,put|Put,delete|Delete,mkdir|Make folder,rename|Rename / move,stat|Info">Operation</ui-component>
+			</div>
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.path" config="monospace:1">Path</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.output" config="type:select;required:1;dirsource:buffer|Buffer,text|Text,base64|Base64,file|File">Output</ui-component>
+			</div>
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.root" config="monospace:1;placeholder:/www/flow/files">Root directory</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.maxsize" config="type:number;format:;ricon:!MB">Max. size</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!s">Timeout</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+	.CLASS footer .fp { font-family: monospace; font-size: 10px; word-break: break-all; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.done | format(0) }}</b>Done</div>
+				<div><b>{{ value.errors | format(0) }}</b>Errors</div>
+				{{ if value.fingerprint }}<div class="fp">{{ value.fingerprint }}</div>{{ fi }}
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>
