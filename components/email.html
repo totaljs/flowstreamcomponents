@@ -1,0 +1,244 @@
+<script total>
+
+	exports.id = 'email';
+	exports.name = 'Email';
+	exports.group = 'Services';
+	exports.version = '1';
+	exports.icon = 'ti ti-envelope';
+	exports.author = 'Total.js';
+	exports.config = { server: '', port: 587, secure: false, starttls: true, user: '', password: '', from: '', fromname: '', to: '', subject: '', type: 'html', unauthorized: false, timeout: 15000 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Sent' }, { id: 'error', name: 'Error' }];
+
+	exports.make = function(instance, config) {
+
+		var status = { sent: 0, errors: 0, error: '' };
+
+		var toarray = function(value) {
+			if (!value)
+				return [];
+			if (value instanceof Array)
+				return value;
+			return (value + '').split(/[,;]/).trim();
+		};
+
+		var send = function($, err, info) {
+			if (err) {
+				status.errors++;
+				status.error = err.message || (err + '');
+				instance.status(status);
+				$.send('error', { error: status.error, to: info.to, subject: info.subject });
+			} else {
+				status.sent++;
+				status.error = '';
+				instance.status(status);
+				$.send('output', info);
+			}
+		};
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+
+			if (typeof(data) === 'string' || data instanceof Buffer)
+				data = { body: data + '' };
+			else if (!data || typeof(data) !== 'object')
+				data = {};
+
+			var info = {};
+			info.to = toarray(data.to || cfg.to);
+			info.subject = data.subject || cfg.subject || '';
+
+			if (!cfg.server) {
+				send($, new Error('No SMTP server'), info);
+				return;
+			}
+
+			if (!info.to.length) {
+				send($, new Error('No recipient'), info);
+				return;
+			}
+
+			for (let email of info.to) {
+				if (!email.isEmail()) {
+					send($, new Error('Invalid email address: ' + email), info);
+					return;
+				}
+			}
+
+			var from = data.from || cfg.from;
+			if (!from || !from.isEmail()) {
+				send($, new Error('Invalid sender email address'), info);
+				return;
+			}
+
+			var istext = (data.type || cfg.type) === 'text' || (data.text != null && data.html == null && data.body == null);
+			var body = (istext ? (data.text || data.body) : (data.html || data.body || data.text)) || '';
+			var mail = Mail.create(info.subject, body + '');
+
+			if (istext)
+				mail.type = 'plain';
+
+			mail.from(from, data.fromname || cfg.fromname || undefined);
+
+			for (let email of info.to)
+				mail.to(email);
+
+			for (let email of toarray(data.cc))
+				email.isEmail() && mail.cc(email);
+
+			for (let email of toarray(data.bcc))
+				email.isEmail() && mail.bcc(email);
+
+			if (data.reply && data.reply.isEmail())
+				mail.reply(data.reply);
+
+			if (data.attachments instanceof Array) {
+				for (let file of data.attachments) {
+					if (file && file.filename)
+						mail.attachment(file.filename, file.name || U.getName(file.filename));
+				}
+			}
+
+			var opt = {};
+			opt.server = cfg.server;
+			opt.port = +cfg.port || (cfg.secure ? 465 : 587);
+			opt.secure = !!cfg.secure;
+			opt.user = cfg.user || undefined;
+			opt.password = cfg.password || undefined;
+
+			if (cfg.starttls && !cfg.secure)
+				opt.tls = { rejectUnauthorized: !cfg.unauthorized };
+			else if (cfg.unauthorized)
+				opt.rejectUnauthorized = false;
+
+			var done = false;
+			var timeout = setTimeout(function() {
+				callback(new Error('SMTP timeout'));
+			}, +cfg.timeout || 15000);
+
+			var callback = function(err) {
+				if (done)
+					return;
+				done = true;
+				clearTimeout(timeout);
+				send($, err, info);
+			};
+
+			if (F.is5)
+				mail.send(opt, callback);
+			else
+				mail.send(cfg.server, opt, callback);
+		};
+
+		instance.status(status);
+	};
+
+</script>
+
+<readme>
+The component sends an email through your SMTP server.
+
+__Input__:
+
+A string is sent as the message body. An object can override the configuration:
+
+```js
+{
+	to: 'petra@example.com', // String or [String], comma separated values are allowed
+	cc: [String], // optional
+	bcc: [String], // optional
+	reply: String, // optional, Reply-To address
+	from: String, // optional, overrides the sender
+	fromname: String, // optional
+	subject: String, // optional
+	html: String, // HTML body
+	text: String, // or a plain text body
+	attachments: [{ filename: '/path/to/file.pdf', name: 'invoice.pdf' }] // optional
+}
+```
+
+__Output "Sent"__:
+
+```js
+{ to: [String], subject: String }
+```
+
+__Output "Error"__:
+
+```js
+{ error: String, to: [String], subject: String }
+```
+
+All fields in the configuration support variables, e.g. `{smtp_password}`.
+
+- port `465` uses direct TLS (enable __Secure__)
+- port `587` uses STARTTLS
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.server" config="required:1;monospace:1;placeholder:smtp.example.com">SMTP server</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.port" config="type:number;format:;required:1">Port</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!ms">Timeout</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.user" config="monospace:1">User</ui-component>
+			</div>
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.password" config="camouflage:1;monospace:1">Password</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.secure" config="type:checkbox">Secure connection (TLS, usually port 465)</ui-component>
+		<ui-component name="input" path="?.starttls" config="type:checkbox">Use STARTTLS (usually port 587)</ui-component>
+		<ui-component name="input" path="?.unauthorized" config="type:checkbox" class="m">Allow self-signed certificates</ui-component>
+		<hr />
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.from" config="required:1;monospace:1;type:email">Sender email</ui-component>
+			</div>
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.fromname">Sender name</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.to" config="monospace:1">Default recipients</ui-component>
+				<div class="help">Comma separated, used when the message has no <code>to</code>.</div>
+			</div>
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.subject">Default subject</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.type" config="type:select;dirsource:html|HTML,text|Plain text" class="m">Body type</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.sent | format(0) }}</b>Sent</div>
+				<div><b>{{ value.errors | format(0) }}</b>Errors</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

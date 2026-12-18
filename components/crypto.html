@@ -1,0 +1,173 @@
+<script total>
+
+	exports.id = 'crypto';
+	exports.name = 'Crypto';
+	exports.group = 'Security';
+	exports.version = '1';
+	exports.icon = 'ti ti-lock';
+	exports.author = 'Total.js';
+	exports.config = { operation: 'hash', algorithm: 'sha256', encoding: 'hex', key: '', path: '', target: '' };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+
+	const Crypto = require('crypto');
+	const HASHES = ['md5', 'sha1', 'sha256', 'sha384', 'sha512', 'sha3-256', 'sha3-512'];
+	const ENCODINGS = ['hex', 'base64', 'base64url'];
+
+	// AES-256-GCM: random 12 bytes IV + 16 bytes auth tag + ciphertext, encoded together
+	var aeskey = function(key) {
+		return Crypto.createHash('sha256').update(key).digest();
+	};
+
+	var encrypt = function(value, key, encoding) {
+		var iv = Crypto.randomBytes(12);
+		var cipher = Crypto.createCipheriv('aes-256-gcm', aeskey(key), iv);
+		var data = Buffer.concat([cipher.update(value), cipher.final()]);
+		return Buffer.concat([iv, cipher.getAuthTag(), data]).toString(encoding);
+	};
+
+	var decrypt = function(value, key, encoding) {
+		var buffer = Buffer.from(value, encoding);
+		if (buffer.length < 29)
+			throw new Error('Invalid encrypted data');
+		var decipher = Crypto.createDecipheriv('aes-256-gcm', aeskey(key), buffer.subarray(0, 12));
+		decipher.setAuthTag(buffer.subarray(12, 28));
+		return Buffer.concat([decipher.update(buffer.subarray(28)), decipher.final()]).toString('utf8');
+	};
+
+	var tobuffer = function(value) {
+		if (value instanceof Buffer)
+			return value;
+		if (value == null)
+			return Buffer.alloc(0);
+		return Buffer.from(typeof(value) === 'object' ? JSON.stringify(value) : (value + ''), 'utf8');
+	};
+
+	exports.make = function(instance, config) {
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+			var value = cfg.path ? (data && typeof(data) === 'object' ? U.get(data, cfg.path) : undefined) : data;
+			var encoding = ENCODINGS.includes(cfg.encoding) ? cfg.encoding : 'hex';
+			var output;
+
+			try {
+				switch (cfg.operation) {
+					case 'hash':
+						if (!HASHES.includes(cfg.algorithm))
+							throw new Error('Unsupported algorithm');
+						output = Crypto.createHash(cfg.algorithm).update(tobuffer(value)).digest(encoding);
+						break;
+					case 'hmac':
+						if (!HASHES.includes(cfg.algorithm))
+							throw new Error('Unsupported algorithm');
+						if (!cfg.key)
+							throw new Error('No secret key');
+						output = Crypto.createHmac(cfg.algorithm, cfg.key).update(tobuffer(value)).digest(encoding);
+						break;
+					case 'encrypt':
+						if (!cfg.key)
+							throw new Error('No secret key');
+						output = encrypt(tobuffer(value), cfg.key, encoding);
+						break;
+					case 'decrypt':
+						if (!cfg.key)
+							throw new Error('No secret key');
+						output = decrypt(value + '', cfg.key, encoding);
+						if (output && (output[0] === '{' || output[0] === '[')) {
+							try {
+								output = JSON.parse(output);
+							} catch (e) {}
+						}
+						break;
+					case 'base64encode':
+						output = tobuffer(value).toString('base64');
+						break;
+					case 'base64decode':
+						output = Buffer.from(value + '', 'base64').toString('utf8');
+						break;
+					case 'uuid':
+						output = Crypto.randomUUID();
+						break;
+					case 'random':
+						output = Crypto.randomBytes(32).toString(encoding);
+						break;
+					default:
+						throw new Error('Unsupported operation');
+				}
+			} catch (e) {
+				// Decryption errors never reveal more than this
+				$.send('error', { error: cfg.operation === 'decrypt' ? 'Unable to decrypt data' : e.message });
+				return;
+			}
+
+			if (cfg.target) {
+				if (!data || typeof(data) !== 'object')
+					data = {};
+				U.set(data, cfg.target, output);
+				output = data;
+			}
+
+			$.send('output', output);
+		};
+
+	};
+
+</script>
+
+<readme>
+The component does common cryptographic operations:
+
+- __Hash__ (`md5`, `sha1`, `sha256`, `sha384`, `sha512`, `sha3-256`, `sha3-512`)
+- __HMAC__ signature with a secret key, e.g. for webhooks
+- __Encrypt__ / __Decrypt__ with AES-256-GCM and a secret key
+- __Base64__ encode / decode
+- __UUID__ generator
+- __Random__ token (32 random bytes)
+
+__Input__: a string, Buffer or object (objects are serialized to JSON). With __Path__ the component reads only one property, e.g. `user.password`.
+
+__Output__: the result as a string. With __Target__ the result is written into the property of the incoming object and the whole object is sent next.
+
+Decrypted JSON is parsed back to an object. Encrypted data contain a random IV, so the same input gives a different output every time.
+
+__Error output__: `{ error: String }`
+
+The secret key supports variables, e.g. `{encryption_key}`. Keep keys in variables, not in the Flow.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.operation" config="type:select;required:1;dirsource:hash|Hash,hmac|HMAC,encrypt|Encrypt (AES-256-GCM),decrypt|Decrypt (AES-256-GCM),base64encode|Base64 encode,base64decode|Base64 decode,uuid|UUID,random|Random token">Operation</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.algorithm" config="type:select;dirsource:md5|MD5,sha1|SHA1,sha256|SHA256,sha384|SHA384,sha512|SHA512,sha3-256|SHA3-256,sha3-512|SHA3-512">Algorithm</ui-component>
+				<div class="help">For Hash and HMAC</div>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.encoding" config="type:select;dirsource:hex|Hex,base64|Base64,base64url|Base64 URL">Encoding</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.key" config="camouflage:1;monospace:1" class="m">Secret key</ui-component>
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.path" config="monospace:1;placeholder:path.to.property">Path</ui-component>
+				<div class="help">Optional, the value to process</div>
+			</div>
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.target" config="monospace:1;placeholder:path.to.property">Target</ui-component>
+				<div class="help">Optional, where to write the result</div>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+</body>

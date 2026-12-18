@@ -1,0 +1,228 @@
+<script total>
+
+	exports.id = 'jwt';
+	exports.name = 'JWT';
+	exports.group = 'Security';
+	exports.version = '1';
+	exports.icon = 'ti ti-key';
+	exports.author = 'Total.js';
+	exports.config = { operation: 'sign', algorithm: 'HS256', secret: '', expire: '1 hour', issuer: '', audience: '', leeway: 30 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+
+	const Crypto = require('crypto');
+	const ALGORITHMS = { HS256: 'sha256', HS384: 'sha384', HS512: 'sha512' };
+
+	var b64 = function(value) {
+		return Buffer.from(value).toString('base64url');
+	};
+
+	var signature = function(algorithm, secret, data) {
+		return Crypto.createHmac(ALGORITHMS[algorithm], secret).update(data).digest('base64url');
+	};
+
+	// "1 hour", "30 minutes", "7 days" or a number of seconds
+	var seconds = function(value) {
+		if (!value)
+			return 0;
+		if (typeof(value) === 'number')
+			return value;
+		var match = (value + '').trim().match(/^(\d+)\s*([a-z]*)$/i);
+		if (!match)
+			return 0;
+		var count = +match[1];
+		var unit = match[2].toLowerCase();
+		if (!unit || unit[0] === 's')
+			return count;
+		if (unit[0] === 'm' && unit.substring(0, 2) !== 'mo')
+			return count * 60;
+		if (unit[0] === 'h')
+			return count * 3600;
+		if (unit[0] === 'd')
+			return count * 86400;
+		if (unit[0] === 'w')
+			return count * 604800;
+		return 0;
+	};
+
+	var sign = function(payload, cfg) {
+
+		if (!payload || typeof(payload) !== 'object' || payload instanceof Array)
+			throw new Error('The payload must be an object');
+
+		var now = Math.floor(Date.now() / 1000);
+		var claims = {};
+
+		for (let key in payload)
+			claims[key] = payload[key];
+
+		if (claims.iat == null)
+			claims.iat = now;
+
+		var expire = seconds(cfg.expire);
+		if (expire && claims.exp == null)
+			claims.exp = now + expire;
+
+		if (cfg.issuer && claims.iss == null)
+			claims.iss = cfg.issuer;
+
+		if (cfg.audience && claims.aud == null)
+			claims.aud = cfg.audience;
+
+		var data = b64(JSON.stringify({ alg: cfg.algorithm, typ: 'JWT' })) + '.' + b64(JSON.stringify(claims));
+		return data + '.' + signature(cfg.algorithm, cfg.secret, data);
+	};
+
+	var verify = function(token, cfg) {
+
+		if (typeof(token) !== 'string')
+			throw new Error('Invalid token');
+
+		token = token.replace(/^Bearer\s+/i, '').trim();
+
+		var parts = token.split('.');
+		if (parts.length !== 3)
+			throw new Error('Invalid token');
+
+		var header;
+		var claims;
+
+		try {
+			header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+			claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+		} catch (e) {
+			throw new Error('Invalid token');
+		}
+
+		// The algorithm is fixed by the configuration, the token can't choose it (e.g. "none")
+		if (!header || header.alg !== cfg.algorithm)
+			throw new Error('Invalid algorithm');
+
+		var expected = Buffer.from(signature(cfg.algorithm, cfg.secret, parts[0] + '.' + parts[1]));
+		var given = Buffer.from(parts[2]);
+
+		if (expected.length !== given.length || !Crypto.timingSafeEqual(expected, given))
+			throw new Error('Invalid signature');
+
+		if (!claims || typeof(claims) !== 'object')
+			throw new Error('Invalid token');
+
+		var now = Math.floor(Date.now() / 1000);
+		var leeway = +cfg.leeway || 0;
+
+		if (claims.exp != null && now > claims.exp + leeway)
+			throw new Error('Token expired');
+
+		if (claims.nbf != null && now + leeway < claims.nbf)
+			throw new Error('Token not active yet');
+
+		if (cfg.issuer && claims.iss !== cfg.issuer)
+			throw new Error('Invalid issuer');
+
+		if (cfg.audience) {
+			var aud = claims.aud instanceof Array ? claims.aud : [claims.aud];
+			if (!aud.includes(cfg.audience))
+				throw new Error('Invalid audience');
+		}
+
+		return claims;
+	};
+
+	exports.make = function(instance, config) {
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var output;
+
+			if (!ALGORITHMS[cfg.algorithm]) {
+				$.send('error', { error: 'Unsupported algorithm' });
+				return;
+			}
+
+			if (!cfg.secret || cfg.secret.length < 16) {
+				$.send('error', { error: 'The secret must have at least 16 characters' });
+				return;
+			}
+
+			try {
+				if (cfg.operation === 'verify') {
+					var token = $.data && typeof($.data) === 'object' ? $.data.token : $.data;
+					output = verify(token, cfg);
+				} else
+					output = { token: sign($.data, cfg) };
+			} catch (e) {
+				$.send('error', { error: e.message });
+				return;
+			}
+
+			$.send('output', output);
+		};
+
+	};
+
+</script>
+
+<readme>
+The component creates and verifies JSON Web Tokens (JWT) signed with a secret key (`HS256`, `HS384`, `HS512`).
+
+### Sign
+
+__Input__: an object with claims, e.g. `{ id: 'user123', name: 'Petra' }`
+
+__Output__: `{ token: String }`
+
+The component adds `iat`, `exp` (according to __Expire__), `iss` and `aud` when they are not in the input.
+
+### Verify
+
+__Input__: the token as a string (it can start with `Bearer `), or `{ token: String }`
+
+__Output__: the claims of the valid token.
+
+The component checks the signature, the algorithm, `exp`, `nbf`, the issuer and the audience. __Leeway__ allows a small time difference between servers (in seconds).
+
+__Error output__: `{ error: String }`, e.g. `Token expired` or `Invalid signature`.
+
+The secret key supports variables, e.g. `{jwt_secret}`, and must have at least 16 characters.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.operation" config="type:select;required:1;dirsource:sign|Sign,verify|Verify">Operation</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.algorithm" config="type:select;required:1;dirsource:HS256|HS256,HS384|HS384,HS512|HS512">Algorithm</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.expire" config="monospace:1;placeholder:1 hour">Expire</ui-component>
+				<div class="help">For Sign, e.g. <code>30 minutes</code>, <code>7 days</code></div>
+			</div>
+		</div>
+		<ui-component name="input" path="?.secret" config="required:1;camouflage:1;monospace:1" class="m">Secret key</ui-component>
+		<div class="row">
+			<div class="col-md-5 m">
+				<ui-component name="input" path="?.issuer" config="monospace:1">Issuer</ui-component>
+			</div>
+			<div class="col-md-5 m">
+				<ui-component name="input" path="?.audience" config="monospace:1">Audience</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.leeway" config="type:number;format:;ricon:!s">Leeway</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 5px 10px; font-size: 12px; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer><ui-bind path="$CONFIG" config="template" class="block"><script type="text/html">{{ value.operation | uppercase }} · {{ value.algorithm }}</script></ui-bind></footer>
+</body>

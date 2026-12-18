@@ -1,0 +1,261 @@
+<script total>
+
+	exports.id = 'redis';
+	exports.name = 'Redis';
+	exports.group = 'Databases';
+	exports.version = '1';
+	exports.icon = 'ti ti-database';
+	exports.author = 'Total.js';
+	exports.config = { url: 'redis://127.0.0.1:6379', command: 'GET', key: '', ttl: 0 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+	exports.npm = ['redis@5'];
+
+	// Connections are shared by all Redis components with the same URL
+	exports.CLIENTS = {};
+
+	const COMMANDS = ['GET', 'SET', 'DEL', 'EXISTS', 'INCR', 'DECR', 'EXPIRE', 'TTL', 'PUBLISH', 'LPUSH', 'RPUSH', 'LPOP', 'RPOP', 'LRANGE', 'HGET', 'HSET', 'HGETALL', 'HDEL', 'SADD', 'SREM', 'SMEMBERS'];
+
+	var stringify = function(value) {
+		if (value == null)
+			return '';
+		if (value instanceof Buffer)
+			return value;
+		return typeof(value) === 'object' ? JSON.stringify(value) : (value + '');
+	};
+
+	var parse = function(value) {
+		if (typeof(value) === 'string' && value.length > 1 && (value[0] === '{' || value[0] === '[')) {
+			try {
+				return JSON.parse(value);
+			} catch (e) {}
+		}
+		if (value instanceof Array)
+			return value.map(parse);
+		return value;
+	};
+
+	exports.make = function(instance, config) {
+
+		const { createClient } = require('redis');
+
+		var conn = null;
+		var status = { online: false, error: '' };
+
+		var refresh = function() {
+			status.online = !!(conn && conn.client.isReady);
+			instance.status(status, 500);
+		};
+
+		var release = function() {
+			if (!conn)
+				return;
+			conn.instances.delete(instance.id);
+			if (!conn.instances.size) {
+				delete exports.CLIENTS[conn.url];
+				conn.client.destroy ? conn.client.destroy() : conn.client.disconnect();
+			}
+			conn = null;
+		};
+
+		instance.configure = function() {
+
+			var url = instance.replace(config.url || '');
+
+			if (conn && conn.url === url)
+				return;
+
+			release();
+
+			if (!url) {
+				status.error = 'No connection URL';
+				refresh();
+				return;
+			}
+
+			conn = exports.CLIENTS[url];
+
+			if (!conn) {
+				conn = exports.CLIENTS[url] = { url: url, instances: new Map() };
+				conn.client = createClient({ url: url, socket: { reconnectStrategy: retries => Math.min(retries * 500, 10000) } });
+				conn.client.on('error', function(err) {
+					for (let [, fn] of conn.instances)
+						fn(err);
+				});
+				conn.client.on('ready', function() {
+					for (let [, fn] of conn.instances)
+						fn();
+				});
+				conn.client.connect().catch(NOOP);
+			}
+
+			conn.instances.set(instance.id, function(err) {
+				status.error = err ? (err.message || (err + '')) : '';
+				refresh();
+			});
+
+			refresh();
+		};
+
+		instance.message = async function($) {
+
+			if (!conn || !conn.client.isReady) {
+				$.send('error', { error: 'Redis is not connected' });
+				return;
+			}
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+			var args;
+			var command;
+
+			if (data && typeof(data) === 'object' && typeof(data.command) === 'string') {
+				// Custom command: { command: 'ZADD', args: ['scores', '10', 'petra'] }
+				command = data.command.toUpperCase();
+				args = (data.args instanceof Array ? data.args : []).map(stringify);
+			} else {
+
+				command = (cfg.command || 'GET').toUpperCase();
+
+				if (!COMMANDS.includes(command)) {
+					$.send('error', { error: 'Unsupported command' });
+					return;
+				}
+
+				var key = data && typeof(data) === 'object' && data.key ? data.key : cfg.key;
+				var value = data && typeof(data) === 'object' && data.key ? data.value : data;
+
+				if (!key) {
+					$.send('error', { error: 'No key' });
+					return;
+				}
+
+				args = [key];
+
+				switch (command) {
+					case 'SET':
+						args.push(stringify(value));
+						var ttl = +(data && typeof(data) === 'object' && data.ttl) || +cfg.ttl;
+						if (ttl > 0)
+							args.push('EX', ttl + '');
+						break;
+					case 'PUBLISH':
+					case 'LPUSH':
+					case 'RPUSH':
+					case 'SADD':
+					case 'SREM':
+						args.push(stringify(value));
+						break;
+					case 'EXPIRE':
+						args.push((+value || +cfg.ttl || 0) + '');
+						break;
+					case 'HGET':
+					case 'HDEL':
+						args.push(stringify(data && data.field));
+						break;
+					case 'HSET':
+						if (!data || typeof(data.value) !== 'object' || !data.value) {
+							$.send('error', { error: 'HSET needs { key, value: { field: value } }' });
+							return;
+						}
+						for (let field in data.value)
+							args.push(field, stringify(data.value[field]));
+						break;
+					case 'LRANGE':
+						args.push((data && data.start || 0) + '', (data && data.stop != null ? data.stop : -1) + '');
+						break;
+				}
+			}
+
+			try {
+				var response = await conn.client.sendCommand([command].concat(args));
+
+				// Raw HGETALL returns [field, value, field, value...]
+				if (command === 'HGETALL' && response instanceof Array) {
+					var hash = {};
+					for (let i = 0; i < response.length; i += 2)
+						hash[response[i]] = parse(response[i + 1]);
+					response = hash;
+				}
+
+				$.send('output', parse(response));
+			} catch (e) {
+				$.send('error', { error: e.message });
+			}
+		};
+
+		instance.close = release;
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component runs commands on a Redis server (or a compatible one, e.g. Valkey or KeyDB). Components with the same URL share one connection.
+
+__Connection URL__: `redis://user:password@host:6379/0` (use `rediss://` for TLS). It supports variables, e.g. `{redis_url}`.
+
+### Configured command
+
+The component runs the configured command with the configured key:
+
+- `GET`, `DEL`, `EXISTS`, `INCR`, `DECR`, `TTL`, `LPOP`, `RPOP`, `SMEMBERS`, `HGETALL`: the message is ignored
+- `SET`, `PUBLISH`, `LPUSH`, `RPUSH`, `SADD`, `SREM`: the message is the value (objects are saved as JSON)
+- `EXPIRE`: the message is the number of seconds
+
+The key and the value can also come in the message:
+
+```js
+{ key: 'user:123', value: { name: 'Petra' }, ttl: 3600 } // ttl only for SET
+{ key: 'user:123', field: 'name' } // HGET, HDEL
+{ key: 'user:123', value: { name: 'Petra', age: 30 } } // HSET
+{ key: 'queue', start: 0, stop: 9 } // LRANGE
+```
+
+### Any command
+
+```js
+{ command: 'ZADD', args: ['scores', 10, 'petra'] }
+```
+
+__Output__: the response of Redis. Values saved as JSON are parsed back to objects.
+
+__Error output__: `{ error: String }`
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.url" config="required:1;camouflage:1;monospace:1" class="m">Connection URL</ui-component>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.command" config="type:select;required:1;dirsource:GET|GET,SET|SET,DEL|DEL,EXISTS|EXISTS,INCR|INCR,DECR|DECR,EXPIRE|EXPIRE,TTL|TTL,PUBLISH|PUBLISH,LPUSH|LPUSH,RPUSH|RPUSH,LPOP|LPOP,RPOP|RPOP,LRANGE|LRANGE,HGET|HGET,HSET|HSET,HGETALL|HGETALL,HDEL|HDEL,SADD|SADD,SREM|SREM,SMEMBERS|SMEMBERS">Command</ui-component>
+			</div>
+			<div class="col-md-5 m">
+				<ui-component name="input" path="?.key" config="monospace:1">Key</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.ttl" config="type:number;format:;ricon:!s">TTL</ui-component>
+			</div>
+		</div>
+		<div class="help">The key and TTL are used when the message doesn't contain them. TTL is for SET and EXPIRE.</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="$CONFIG" config="template" class="block"><script type="text/html"><div><b>{{ value.key }}</b>{{ value.command }}</div></script></ui-bind>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				{{ if value.online }}<div class="green">ONLINE</div>{{ else }}<div class="red">{{ value.error || 'OFFLINE' }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

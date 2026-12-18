@@ -1,0 +1,195 @@
+<script total>
+
+	exports.id = 'telegramreceive';
+	exports.name = 'Telegram receive';
+	exports.group = 'Services';
+	exports.version = '1';
+	exports.icon = 'ti ti-telegram';
+	exports.author = 'Total.js';
+	exports.config = { token: '', chats: '', types: 'message,channel_post', api: 'https://api.telegram.org' };
+	exports.outputs = [{ id: 'output', name: 'Message' }];
+	exports.kind = 'trigger';
+
+	// Total.js 5 returns the body of HTTP errors as the error, Total.js 4 the status text
+	var errormessage = function(err, response, token) {
+		var text = err ? (err.message || (err + '')) : '';
+		if (text && text[0] === '{') {
+			try {
+				var json = JSON.parse(text);
+				if (json.description)
+					return json.description;
+			} catch (e) {}
+		}
+		if (!text)
+			return response && response.description ? response.description : 'Telegram error';
+		return token ? text.split(token).join('***') : text;
+	};
+
+	exports.make = function(instance, config) {
+
+		var offset = 0;
+		var running = false;
+		var request = 0;
+		var timer = null;
+		var status = { received: 0, online: false, error: '' };
+
+		var stop = function() {
+			running = false;
+			request++;
+			timer && clearTimeout(timer);
+			timer = null;
+		};
+
+		var parse = function(update) {
+
+			var types = (config.types || 'message').split(',').trim();
+			var msg;
+			var type;
+
+			for (let key of types) {
+				if (update[key]) {
+					msg = update[key];
+					type = key;
+					break;
+				}
+			}
+
+			if (!msg)
+				return null;
+
+			var chatid = msg.chat ? (msg.chat.id + '') : msg.from ? (msg.from.id + '') : '';
+			var chats = (config.chats || '').split(',').trim();
+
+			if (chats.length) {
+				var username = msg.chat && msg.chat.username ? ('@' + msg.chat.username) : '';
+				if (!chats.includes(chatid) && (!username || !chats.includes(username)))
+					return null;
+			}
+
+			var output = {};
+			output.type = type;
+			output.chatid = chatid;
+			output.chattype = msg.chat ? msg.chat.type : '';
+			output.messageid = msg.message_id || msg.id;
+			output.text = msg.text || msg.caption || msg.data || '';
+			output.from = msg.from ? { id: msg.from.id + '', name: [msg.from.first_name, msg.from.last_name].join(' ').trim(), username: msg.from.username || '' } : null;
+			output.date = msg.date ? new Date(msg.date * 1000) : new Date();
+			output.raw = update;
+			return output;
+		};
+
+		var poll = function() {
+
+			if (!running)
+				return;
+
+			var id = request;
+			var cfg = instance.replace(config);
+			var url = (cfg.api || 'https://api.telegram.org').replace(/\/+$/, '') + '/bot' + cfg.token + '/getUpdates';
+			var data = { timeout: 25, offset: offset || undefined, allowed_updates: (config.types || 'message').split(',').trim() };
+
+			RESTBuilder.POST(url, data).timeout(35000).callback(function(err, response) {
+
+				// The component was reconfigured or closed meanwhile
+				if (id !== request || !running)
+					return;
+
+				if (err || !response || !response.ok) {
+					status.online = false;
+					status.error = errormessage(err, response, cfg.token);
+					instance.status(status);
+					// 409 means a webhook is set or another client reads the same bot
+					timer = setTimeout(poll, 10000);
+					return;
+				}
+
+				status.online = true;
+				status.error = '';
+
+				for (let update of response.result) {
+					if (update.update_id >= offset)
+						offset = update.update_id + 1;
+					let output = parse(update);
+					if (output) {
+						status.received++;
+						instance.send('output', output);
+					}
+				}
+
+				instance.status(status);
+				timer = setTimeout(poll, 100);
+			});
+		};
+
+		instance.configure = function() {
+			stop();
+			if (config.token) {
+				running = true;
+				request++;
+				poll();
+			} else {
+				status.online = false;
+				status.error = 'No bot token';
+				instance.status(status);
+			}
+		};
+
+		instance.close = stop;
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component receives messages sent to a Telegram bot. It asks Telegram for new messages all the time (long polling), so your server doesn't need a public address.
+
+__Output__:
+
+```js
+{
+	type: 'message', // message, channel_post, edited_message, callback_query...
+	chatid: '123456789',
+	chattype: 'private', // private, group, supergroup, channel
+	messageid: Number,
+	text: String,
+	from: { id: String, name: String, username: String },
+	date: Date,
+	raw: Object // the whole Telegram update
+}
+```
+
+- __Allowed chats__ (comma separated chat IDs or `@usernames`) ignores everybody else. Leave it empty to accept all chats.
+- Only one client can read a bot. If the bot has a webhook, Telegram refuses this component with error `409`.
+- Combine it with the __Telegram__ component to reply: send `{ chatid: msg.chatid, text: '...' }`.
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.token" config="required:1;camouflage:1;monospace:1" class="m">Bot token</ui-component>
+		<ui-component name="input" path="?.chats" config="monospace:1;placeholder:123456789, @mychannel" class="m">Allowed chats</ui-component>
+		<ui-component name="input" path="?.types" config="monospace:1;required:1" class="m">Update types</ui-component>
+		<div class="help m">Comma separated, e.g. <code>message,channel_post,callback_query</code></div>
+		<ui-component name="input" path="?.api" config="monospace:1;required:1">API address</ui-component>
+		<div class="help">Change it only for a local Bot API server.</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ if value.online }}<span class="green">ONLINE</span>{{ else }}<span class="red">OFFLINE</span>{{ fi }}</b>Status</div>
+				<div><b>{{ value.received | format(0) }}</b>Received</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

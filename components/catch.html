@@ -1,0 +1,242 @@
+<script total>
+
+	exports.id = 'catch';
+	exports.name = 'Catch';
+	exports.group = 'Flow';
+	exports.version = '1';
+	exports.icon = 'ti ti-bug';
+	exports.author = 'Total.js';
+	exports.config = { components: '', limit: 30 };
+	exports.outputs = [{ id: 'output', name: 'Error' }];
+	exports.kind = 'trigger';
+
+	// Errors of all instances go through two functions of the FlowStream:
+	// - "onerror" is called by instance.throw() and $.throw()
+	// - "error" is called when an instance raises an exception
+	// The first Catch instance wraps both functions, the last one restores them.
+
+	var resolve = function(main, args, self) {
+
+		var source = args[1];
+		var a = args[2];
+		var b = args[3];
+
+		if (self && self.id && main.meta.flow[self.id] === self)
+			return self;
+
+		// Total.js 5: error(err, 'instance_message', componentid, instanceid)
+		if (typeof(b) === 'string' && main.meta.flow[b])
+			return main.meta.flow[b];
+
+		if (a && typeof(a) === 'object') {
+			// Total.js 4: error(err, 'instance_message', message)
+			if (a.instance && a.instance.id)
+				return a.instance;
+			if (a.toid && main.meta.flow[a.toid])
+				return main.meta.flow[a.toid];
+			if (a.id && main.meta.flow[a.id])
+				return main.meta.flow[a.id];
+		}
+
+		if (typeof(a) === 'string' && main.meta.flow[a])
+			return main.meta.flow[a];
+
+		return source ? { id: '', component: typeof(a) === 'string' ? a : '' } : null;
+	};
+
+	var attach = function(main, fn) {
+
+		var hub = main.$catch;
+
+		if (!hub) {
+
+			hub = main.$catch = {};
+			hub.list = [];
+			hub.busy = false;
+			hub.onerror = main.onerror;
+			hub.error = main.error;
+			hub.ownonerror = Object.prototype.hasOwnProperty.call(main, 'onerror');
+			hub.ownerror = Object.prototype.hasOwnProperty.call(main, 'error');
+
+			hub.emit = function(err, source, instance) {
+				// An error raised by a Catch handler can't be caught again
+				if (hub.busy)
+					return;
+				hub.busy = true;
+				try {
+					for (let handler of hub.list)
+						handler(err, source, instance);
+				} finally {
+					hub.busy = false;
+				}
+			};
+
+			hub.wrappedonerror = function(a, b, c, d) {
+				hub.emit(a, b, resolve(main, arguments, this));
+				return hub.onerror && hub.onerror.call(this, a, b, c, d);
+			};
+
+			hub.wrappederror = function(a, b, c, d) {
+				hub.emit(a, b, resolve(main, arguments, null));
+				return hub.error && hub.error.call(this, a, b, c, d);
+			};
+
+			main.onerror = hub.wrappedonerror;
+			main.error = hub.wrappederror;
+
+			// Instances keep a reference to the original "onerror" as "throw"
+			for (let id in main.meta.flow) {
+				let instance = main.meta.flow[id];
+				if (instance && instance.throw === hub.onerror)
+					instance.throw = hub.wrappedonerror;
+			}
+		}
+
+		hub.list.push(fn);
+	};
+
+	var detach = function(main, fn) {
+
+		var hub = main.$catch;
+		if (!hub)
+			return;
+
+		var index = hub.list.indexOf(fn);
+		if (index !== -1)
+			hub.list.splice(index, 1);
+
+		if (hub.list.length)
+			return;
+
+		for (let id in main.meta.flow) {
+			let instance = main.meta.flow[id];
+			if (instance && instance.throw === hub.wrappedonerror)
+				instance.throw = hub.onerror;
+		}
+
+		if (hub.ownonerror)
+			main.onerror = hub.onerror;
+		else
+			delete main.onerror;
+
+		if (hub.ownerror)
+			main.error = hub.error;
+		else
+			delete main.error;
+
+		delete main.$catch;
+	};
+
+	exports.make = function(instance, config) {
+
+		var main = instance.main;
+		var status = { count: 0, dropped: 0, last: '' };
+		var second = 0;
+		var persecond = 0;
+
+		var handler = function(err, source, from) {
+
+			// Errors of Catch instances are ignored, because they could make an endless loop
+			if (from && from.component === instance.component)
+				return;
+
+			var components = (config.components || '').split(',').trim();
+			if (components.length && (!from || (!components.includes(from.component) && !components.includes(from.id))))
+				return;
+
+			var now = Math.floor(Date.now() / 1000);
+			if (now !== second) {
+				second = now;
+				persecond = 0;
+			}
+
+			if (config.limit && ++persecond > config.limit) {
+				status.dropped++;
+				instance.status(status, 1000);
+				return;
+			}
+
+			var error = err instanceof Error ? err.message : typeof(err) === 'object' && err ? (err.error || err.message || JSON.stringify(err)) : (err + '');
+			var output = {};
+			output.error = error;
+			output.stack = err instanceof Error ? err.stack : undefined;
+			output.source = source || '';
+			output.id = from ? (from.id || '') : '';
+			output.component = from ? (from.component || '') : '';
+			output.name = from && from.config && from.config.name ? from.config.name : from && from.module ? from.module.name : '';
+			output.ts = new Date();
+
+			status.count++;
+			status.last = error;
+			instance.status(status, 1000);
+
+			// Sent asynchronously, so the failing instance finishes its own work first
+			setImmediate(() => instance.send('output', output));
+		};
+
+		attach(main, handler);
+
+		instance.close = function() {
+			detach(main, handler);
+		};
+
+		instance.status(status);
+	};
+
+</script>
+
+<readme>
+The component catches errors of all other components in this Flow: errors thrown by the components and also unexpected exceptions.
+
+__Output__:
+
+```js
+{
+	error: String, // the message of the error
+	stack: String, // optional, for exceptions
+	source: String, // e.g. instance_message
+	id: String, // ID of the instance that failed
+	component: String, // ID of the component that failed
+	name: String, // name of the component that failed
+	ts: Date
+}
+```
+
+- __Components__: comma separated component IDs or instance IDs to watch. Leave it empty to catch everything.
+- __Limit__: the maximum number of errors per second. Other errors are only counted, so a broken loop can't block the Flow.
+
+Errors of the Catch components themselves are ignored. Use the output e.g. with __Email__ or __Telegram__ to know about problems.
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.components" config="monospace:1;placeholder:all components" class="m">Components</ui-component>
+		<div class="help m">Comma separated component or instance IDs, e.g. <code>request, postgresql</code></div>
+		<div class="row">
+			<div class="col-md-3">
+				<ui-component name="input" path="?.limit" config="type:number;format:">Limit per second</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+	.CLASS footer .last { margin-top: 5px; word-break: break-word; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.count | format(0) }}</b>Caught</div>
+				{{ if value.dropped }}<div><b>{{ value.dropped | format(0) }}</b>Over the limit</div>{{ fi }}
+				{{ if value.last }}<div class="red last">{{ value.last }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

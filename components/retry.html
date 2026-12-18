@@ -1,0 +1,139 @@
+<script total>
+
+	exports.id = 'retry';
+	exports.name = 'Retry';
+	exports.group = 'Common';
+	exports.version = '1';
+	exports.icon = 'ti ti-retweet';
+	exports.author = 'Total.js';
+	exports.config = { attempts: 3, delay: 1000, backoff: 2, maxdelay: 60000 };
+	exports.inputs = [{ id: 'input', name: 'Input' }, { id: 'retry', name: 'Retry' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'failed', name: 'Failed' }];
+
+	exports.make = function(instance, config) {
+
+		var key = 'retry_' + instance.id;
+		var timers = new Set();
+		var status = { waiting: 0, retries: 0, failed: 0 };
+
+		var refresh = function() {
+			status.waiting = timers.size;
+			instance.status(status, 500);
+		};
+
+		instance.message = function($) {
+
+			if ($.input !== 'retry') {
+				// A new message, remember the original data
+				$.repo[key] = { attempt: 0, data: $.data };
+				$.send('output');
+				return;
+			}
+
+			var state = $.repo[key];
+
+			// The message didn't pass through the "Input" of this component
+			if (!state) {
+				status.failed++;
+				refresh();
+				$.send('failed', { error: 'Unknown message', attempts: 0, data: $.data });
+				return;
+			}
+
+			var max = config.attempts > 0 ? config.attempts : 0;
+
+			if (state.attempt >= max) {
+				status.failed++;
+				refresh();
+				$.send('failed', { error: $.data, attempts: state.attempt, data: state.data });
+				return;
+			}
+
+			var delay = (config.delay || 0) * Math.pow(config.backoff > 1 ? config.backoff : 1, state.attempt);
+			if (config.maxdelay && delay > config.maxdelay)
+				delay = config.maxdelay;
+
+			state.attempt++;
+			status.retries++;
+
+			var timer = setTimeout(function() {
+				timers.delete(timer);
+				refresh();
+				$.send('output', state.data);
+			}, delay);
+
+			timers.add(timer);
+			refresh();
+		};
+
+		instance.close = function() {
+			for (let timer of timers)
+				clearTimeout(timer);
+			timers.clear();
+		};
+
+		refresh();
+	};
+
+</script>
+
+<readme>
+The component repeats an operation that failed, e.g. an HTTP request or a database query.
+
+1. Connect the __Output__ of this component to the operation (e.g. __HTTP Request__).
+2. Connect the error output of the operation back to the __Retry__ input of this component.
+
+The message is sent again with its original data after a delay. The delay grows with every attempt: `delay * backoff ^ attempt` (with the default values: 1 s, 2 s, 4 s), up to __Max delay__.
+
+When all attempts fail, the __Failed__ output receives:
+
+```js
+{
+	error: Object, // data of the last failed message
+	attempts: Number,
+	data: Object // the original data
+}
+```
+
+A message coming to the __Input__ always starts from zero, so the counter is never shared between messages.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.attempts" config="type:number;format:;required:1">Attempts</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.delay" config="type:number;format:;ricon:!ms">Delay</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.backoff" config="type:number">Backoff</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.maxdelay" config="type:number;format:;ricon:!ms">Max delay</ui-component>
+			</div>
+		</div>
+		<div class="help">Backoff <code>1</code> keeps the same delay between all attempts.</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.waiting | format(0) }}</b>Waiting</div>
+				<div><b>{{ value.retries | format(0) }}</b>Retries</div>
+				<div><b>{{ value.failed | format(0) }}</b>Failed</div>
+			</script>
+		</ui-bind>
+	</footer>
+</body>

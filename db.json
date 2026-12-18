@@ -12,6 +12,30 @@
 		"readme": "This component creates similar functionality as Total.js Actions.\n\n## Payload\n\n```js\n{\n\tip: String, // optional, IP address\n\turl: String, // optional\n\tlanguage: String, // optional\n\tua: String, // optional, parsed user-agent\n\tuser: Object, // optional\n\theaders: { key: String }, // optional, request headers\n\tcookies: { key: String }, // optional, cookies\n\tpayload: {}, // optional, request payload\n\tquery: { key: String }, // optional\n\tparams: { key: String }, // optional\n\tfiles: [{ type: String, filename: String, path: String, ext: String, size: Number, width: Number, height: Number }] // optional\n}\n```\n\n## Custom scripting\n\n- supports `await`\n- supports Total.js global functions\n\n__Properties__:\n\n- `$.model {Object}` or `model` parsed payload\n- `$.query {Object}` parsed URL query arguments\n- `$.params {Object}` parsed URL params\n- `$.cookies {Object}` parsed cookies\n- `$.files [Object]` uploaded files\n- `$.user {Object}` user session (optional)\n- `$.headers {Object}` request headers\n- `$.ip {String}` IP address (optional)\n- `$.language {String}` optional\n- `$.ua {String}` parsed user agent (optional)\n- `$.url {String}` URL endpoint\n- `$.message {Object}` Flow message instance\n- `$.request {Object}` Flow message payload data\n\n__Methods__:\n\n- `$.invalid(error)` responds with an error and ends the action\n- `$.success([value])` responds with `{ success: true, value }` object and ends the action\n- `$.callback(value)` responds with `value` object and ends the action\n- `$.cancel()` ends the action without response\n- `$.audit(message, [type])` writes audit\n\n## Supported types\n\n- `string`\n- `number`\n- `boolean`\n- `date`\n- `object`\n- `email`\n- `phone`\n- `zip`\n- `base64`\n- `url`\n- `datauri`\n- `json`\n- `lower`\n- `upper`\n- `capitalize` all words\n- `capitalize2` only first word\n- `name` makes a name (capitalizes words and remove special characters)\n- `zip`\n- `uid`\n- `guid`\n- `color`\n- `icon`\n- `search` prepares string to a search string\n- `safestring` checks XSS and SQL Injections\n- `smallint`\n- `tinyint`\n- `{A|B|C}` enum type\n- `[type]` means array\n- `{ name:String, age:Number }` means nested object\n- `[ name:String, age:Number ]` means array with an object\n- `*something:type` is `required` field"
 	},
 	{
+		"id": "aiagent",
+		"group": "AI",
+		"name": "AI Agent",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/aiagent.html",
+		"author": "Peter Širka | Total.js",
+		"icon": "ti ti-brain",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "This component performs AI request to OpenAI or OLLAMA.\n\n__Payload__:\n\n```js\n[\n\t{\n\t\trole: 'user',\n\t\tcontent: 'Prompt'\n\t}\n]\n```\n\n__Output__:\n\n```js\n[\n\t{\n\t\trole: 'user',\n\t\tcontent: 'Prompt'\n\t},\n\t{\n\t\trole: 'assistant',\n\t\tcontent: 'Response'\n\t}\n]\n```"
+	},
+	{
+		"id": "aitool",
+		"group": "AI",
+		"name": "AI Tool",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/aitool.html",
+		"author": "Peter Širka | Total.js",
+		"icon": "ti ti-brain",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "This component registers a new AI Tool. It will register a new Total.js Action in the background. This tool can be used in AI Agent component."
+	},
+	{
 		"id": "tapicreator",
 		"group": "Total.js",
 		"name": "API Creator",
@@ -58,6 +82,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "Captcha image generator generates a simple JPEG image. It utilizes the [Total.js Weather API](https://docs.totaljs.com/totalapi/6c221003eo51c/#Ii6INR1cR61f).\n\n__Input data:__\n\n```js\n// {String} Captcha text\n'123456'\n```\n\n__Output data__:\n\n```js\n// Returns DataURI\n'data:image/jpeg;base64,/9j/4AAQSkZ...''\n\n```"
+	},
+	{
+		"id": "catch",
+		"group": "Flow",
+		"name": "Catch",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/catch.html",
+		"author": "Total.js",
+		"icon": "ti ti-bug",
+		"color": "",
+		"version": "1",
+		"kind": "trigger",
+		"readme": "The component catches errors of all other components in this Flow: errors thrown by the components and also unexpected exceptions.\n\n__Output__:\n\n```js\n{\n\terror: String, // the message of the error\n\tstack: String, // optional, for exceptions\n\tsource: String, // e.g. instance_message\n\tid: String, // ID of the instance that failed\n\tcomponent: String, // ID of the component that failed\n\tname: String, // name of the component that failed\n\tts: Date\n}\n```\n\n- __Components__: comma separated component IDs or instance IDs to watch. Leave it empty to catch everything.\n- __Limit__: the maximum number of errors per second. Other errors are only counted, so a broken loop can't block the Flow.\n\nErrors of the Catch components themselves are ignored. Use the output e.g. with __Email__ or __Telegram__ to know about problems."
 	},
 	{
 		"id": "chatgpt",
@@ -130,6 +166,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "This component checks PostgreSQL database connection."
+	},
+	{
+		"id": "checkssl",
+		"group": "Checks",
+		"name": "Check SSL",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/checkssl.html",
+		"author": "Total.js",
+		"icon": "ti ti-shield-check",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component checks the SSL/TLS certificate of a server: if it's trusted, if it matches the host and how many days it's valid.\n\n__Input__: a host name (`www.example.com`), `{ host: String, port: Number }`, or anything else to check the configured host. Connect e.g. a __Crontab__ to check it every day.\n\n__Output \"Valid\"__ and __\"Error\"__:\n\n```js\n{\n\thost: String,\n\tport: Number,\n\tvalid: Boolean, // trusted and matches the host\n\treason: String, // why it isn't trusted\n\tsubject: String,\n\tissuer: String,\n\taltnames: [String],\n\tfrom: Date,\n\tto: Date,\n\tdays: Number, // days until it expires\n\terror: String // only in the \"Error\" output\n}\n```\n\nThe __Error__ output receives the message when the certificate is not trusted, has expired, expires in less than __Days__, or the server doesn't respond."
 	},
 	{
 		"id": "checkurl",
@@ -211,7 +259,7 @@
 		"author": "Peter Širka | Total.js",
 		"icon": "ti ti-circle-alt",
 		"color": "#E73323",
-		"version": "2",
+		"version": "4",
 		"kind": "",
 		"readme": "The component can print the payload of incoming messages and `instance.debug()` log messages in JSON format."
 	},
@@ -274,6 +322,18 @@
 		"version": "1",
 		"kind": "trigger",
 		"readme": "The component can make a trigger in the specific time and date.\n\n## Cron string: `* * * * *`\n\nMeaning of each `*` explained bellow, in order from left to right:\n\n- minute `0 - 59`\n- hour `0 - 23`\n- day of month `1 - 31`\n- month `1 - 12`\n- day of week `0 - 6` and `0` is Sunday\n\n```\n0 16 * * *      -> trigger every day at 16:00\n20 19 * * *     -> every day at 19:20 and 19:40\n* * * * *       -> trigger every minute\n0 20 * * 1      -> every monday at 20:00\n```"
+	},
+	{
+		"id": "crypto",
+		"group": "Security",
+		"name": "Crypto",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/crypto.html",
+		"author": "Total.js",
+		"icon": "ti ti-lock",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component does common cryptographic operations:\n\n- __Hash__ (`md5`, `sha1`, `sha256`, `sha384`, `sha512`, `sha3-256`, `sha3-512`)\n- __HMAC__ signature with a secret key, e.g. for webhooks\n- __Encrypt__ / __Decrypt__ with AES-256-GCM and a secret key\n- __Base64__ encode / decode\n- __UUID__ generator\n- __Random__ token (32 random bytes)\n\n__Input__: a string, Buffer or object (objects are serialized to JSON). With __Path__ the component reads only one property, e.g. `user.password`.\n\n__Output__: the result as a string. With __Target__ the result is written into the property of the incoming object and the whole object is sent next.\n\nDecrypted JSON is parsed back to an object. Encrypted data contain a random IV, so the same input gives a different output every time.\n\n__Error output__: `{ error: String }`\n\nThe secret key supports variables, e.g. `{encryption_key}`. Keep keys in variables, not in the Flow."
 	},
 	{
 		"id": "csvdataset",
@@ -408,6 +468,18 @@
 		"readme": "The component counts the duration of the message. All values except count are defined in seconds. Place this component at the end of the flow.\n\n__Output__:\n\n```js\n{\n\tmin: Number,\n\tmax: Number,\n\tavg: Number,\n\tlast: Number,\n\tcount: Number\n}\n```"
 	},
 	{
+		"id": "email",
+		"group": "Services",
+		"name": "Email",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/email.html",
+		"author": "Total.js",
+		"icon": "ti ti-envelope",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component sends an email through your SMTP server.\n\n__Input__:\n\nA string is sent as the message body. An object can override the configuration:\n\n```js\n{\n\tto: 'petra@example.com', // String or [String], comma separated values are allowed\n\tcc: [String], // optional\n\tbcc: [String], // optional\n\treply: String, // optional, Reply-To address\n\tfrom: String, // optional, overrides the sender\n\tfromname: String, // optional\n\tsubject: String, // optional\n\thtml: String, // HTML body\n\ttext: String, // or a plain text body\n\tattachments: [{ filename: '/path/to/file.pdf', name: 'invoice.pdf' }] // optional\n}\n```\n\n__Output \"Sent\"__:\n\n```js\n{ to: [String], subject: String }\n```\n\n__Output \"Error\"__:\n\n```js\n{ error: String, to: [String], subject: String }\n```\n\nAll fields in the configuration support variables, e.g. `{smtp_password}`.\n\n- port `465` uses direct TLS (enable __Secure__)\n- port `587` uses STARTTLS"
+	},
+	{
 		"id": "end",
 		"group": "Common",
 		"name": "End",
@@ -492,6 +564,18 @@
 		"readme": "It converts file to another type of file. It utilizes the [Total.js Convert API](https://docs.totaljs.com/totalapi/6c221003eo51c/#13ff8001db51d).\n\n__Input data:__\n\n```js\n// {String} dataURI of a file\n\"data:application/pdf;base64,JVBERi0xLjcN...\"\n```\n\n__Output data__:\nReturns data according to the component configuration `Response type`. It can be `Buffer`, `Base64` or `DataURI`."
 	},
 	{
+		"id": "filereader",
+		"group": "Files",
+		"name": "File reader",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/filereader.html",
+		"author": "Total.js",
+		"icon": "ti ti-file-import",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component reads a file and sends its content next. The file stays where it is.\n\n__Input__:\n\n- a string with the filename, or\n- `{ filename: String, type: String }`, or\n- anything else, then the component reads the configured filename\n\n__Output__:\n\n```js\n{\n\tfilename: String, // absolute path\n\tname: String,\n\tsize: Number, // in bytes\n\tmodified: Date,\n\tdata: String // or Object, Array, Buffer according to the type\n}\n```\n\n__Types__: `text`, `json` (parsed), `lines` (array of lines), `base64`, `buffer`.\n\n- __Root directory__: when it's set, only files inside this directory can be read. Use it whenever the filename comes from outside (e.g. from an HTTP request).\n- __Limit__: the maximum size of the file in MB.\n\n__Error output__: `{ error: String, filename: String }`"
+	},
+	{
 		"id": "filewatcher",
 		"group": "Files",
 		"name": "File Watcher",
@@ -550,6 +634,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "As the FlowStream worker runs, the component records significant information. The component can reveal hidden bugs or performance issues. The component stores data in the `logs/*` directory."
+	},
+	{
+		"id": "flowstats",
+		"group": "Flow",
+		"name": "Flow stats",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/flowstats.html",
+		"author": "Peter Širka | Total.js",
+		"icon": "ti ti-chart-line",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "This component reads internal stats from the FlowStream.\n\n__Output__:\n\n```js\n{\n\t\"memory\": 21399128,\n\t\"online\": 1,\n\t\"paused\": false,\n\t\"errors\": 0,\n\t\"messages\": 395333,\n\t\"pending\": 1,\n\t\"mm\": 40,\n\t\"minutes\": 67921,\n\t\"activities\": 0\n}\n```"
 	},
 	{
 		"id": "forward",
@@ -670,6 +766,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "[JSON schema documentation](https://json-schema.org/learn/getting-started-step-by-step.html)\n\n## Inputs\n\n- `input` validates data and send the result to output if no error, otherwise send error to error output\n- `schema` reads the schema and send it to the schema output"
+	},
+	{
+		"id": "jwt",
+		"group": "Security",
+		"name": "JWT",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/jwt.html",
+		"author": "Total.js",
+		"icon": "ti ti-key",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component creates and verifies JSON Web Tokens (JWT) signed with a secret key (`HS256`, `HS384`, `HS512`).\n\n### Sign\n\n__Input__: an object with claims, e.g. `{ id: 'user123', name: 'Petra' }`\n\n__Output__: `{ token: String }`\n\nThe component adds `iat`, `exp` (according to __Expire__), `iss` and `aud` when they are not in the input.\n\n### Verify\n\n__Input__: the token as a string (it can start with `Bearer `), or `{ token: String }`\n\n__Output__: the claims of the valid token.\n\nThe component checks the signature, the algorithm, `exp`, `nbf`, the issuer and the audience. __Leeway__ allows a small time difference between servers (in seconds).\n\n__Error output__: `{ error: String }`, e.g. `Token expired` or `Invalid signature`.\n\nThe secret key supports variables, e.g. `{jwt_secret}`, and must have at least 16 characters."
 	},
 	{
 		"id": "kill",
@@ -1212,6 +1320,30 @@
 		"readme": "## Input\n\nIncomming data have higher priority than the values set in the Configuration form. Both the `url` and `permanent` are optional.\n\n```js\n{\n\turl: 'https://example.com',\n\tpermanent: true|false\n}\n```"
 	},
 	{
+		"id": "redis",
+		"group": "Databases",
+		"name": "Redis",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/redis.html",
+		"author": "Total.js",
+		"icon": "ti ti-database",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component runs commands on a Redis server (or a compatible one, e.g. Valkey or KeyDB). Components with the same URL share one connection.\n\n__Connection URL__: `redis://user:password@host:6379/0` (use `rediss://` for TLS). It supports variables, e.g. `{redis_url}`.\n\n### Configured command\n\nThe component runs the configured command with the configured key:\n\n- `GET`, `DEL`, `EXISTS`, `INCR`, `DECR`, `TTL`, `LPOP`, `RPOP`, `SMEMBERS`, `HGETALL`: the message is ignored\n- `SET`, `PUBLISH`, `LPUSH`, `RPUSH`, `SADD`, `SREM`: the message is the value (objects are saved as JSON)\n- `EXPIRE`: the message is the number of seconds\n\nThe key and the value can also come in the message:\n\n```js\n{ key: 'user:123', value: { name: 'Petra' }, ttl: 3600 } // ttl only for SET\n{ key: 'user:123', field: 'name' } // HGET, HDEL\n{ key: 'user:123', value: { name: 'Petra', age: 30 } } // HSET\n{ key: 'queue', start: 0, stop: 9 } // LRANGE\n```\n\n### Any command\n\n```js\n{ command: 'ZADD', args: ['scores', 10, 'petra'] }\n```\n\n__Output__: the response of Redis. Values saved as JSON are parsed back to objects.\n\n__Error output__: `{ error: String }`"
+	},
+	{
+		"id": "redissubscribe",
+		"group": "Databases",
+		"name": "Redis subscribe",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/redissubscribe.html",
+		"author": "Total.js",
+		"icon": "ti ti-database",
+		"color": "",
+		"version": "1",
+		"kind": "trigger",
+		"readme": "The component receives messages published to Redis channels (Redis Pub/Sub).\n\n- __Channels__: one or more channels separated by comma\n- __Pattern__: channels are patterns, e.g. `orders.*`\n\n__Output__:\n\n```js\n{\n\tchannel: String,\n\tmessage: String // or Object when the message is JSON\n}\n```\n\nPublish messages with the __Redis__ component and the `PUBLISH` command."
+	},
+	{
 		"id": "tremember",
 		"group": "Total.js",
 		"name": "Remember",
@@ -1272,14 +1404,26 @@
 		"readme": "This component restarts the current FlowStream."
 	},
 	{
+		"id": "retry",
+		"group": "Common",
+		"name": "Retry",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/retry.html",
+		"author": "Total.js",
+		"icon": "ti ti-retweet",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component repeats an operation that failed, e.g. an HTTP request or a database query.\n\n1. Connect the __Output__ of this component to the operation (e.g. __HTTP Request__).\n2. Connect the error output of the operation back to the __Retry__ input of this component.\n\nThe message is sent again with its original data after a delay. The delay grows with every attempt: `delay * backoff ^ attempt` (with the default values: 1 s, 2 s, 4 s), up to __Max delay__.\n\nWhen all attempts fail, the __Failed__ output receives:\n\n```js\n{\n\terror: Object, // data of the last failed message\n\tattempts: Number,\n\tdata: Object // the original data\n}\n```\n\nA message coming to the __Input__ always starts from zero, so the counter is never shared between messages."
+	},
+	{
 		"id": "troute",
 		"group": "Total.js",
 		"name": "Route",
 		"url": "https://cdn.totaljs.com/flowstream/webcomponents/troute.html",
-		"author": "Total.js",
+		"author": "Peter Širka | Total.js",
 		"icon": "ti ti-exchange",
 		"color": "",
-		"version": "2",
+		"version": "3",
 		"kind": "trigger",
 		"readme": "This component registers an HTTP Route and sends request data next. It stores `controller` instance in the `message.refs.controller` property. You must respond to the REST response component.\n\n__Output data__:\n\n```js\n{\n\tip: String, // optional, IP address\n\turl: String, // optional\n\tlanguage: String, // optional\n\tua: String, // optional, parsed user-agent\n\tuser: Object, // optional\n\theaders: { key: String }, // optional, request headers\n\tcookies: { key: String }, // optional, cookies\n\tpayload: {}, // optional, request payload\n\tquery: { key: String }, // optional\n\tparams: { key: String }, // optional\n\tfiles: [{ type: String, filename: String, path: String, ext: String, size: Number, width: Number, height: Number, data:Buffer|String }] // optional\n}\n```"
 	},
@@ -1294,6 +1438,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "The component downloads every item from the RSS source. A message on to this `Trigger` input starts downloading RSS data.\n\n__Example__:\n\n```js\n{\n\ttitle: String,\n\tdescription: String,\n\tlink: String,\n\timage: String, // optional\n\tdate: Date // optional\n}\n```"
+	},
+	{
+		"id": "s3",
+		"group": "Files",
+		"name": "S3 storage",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/s3.html",
+		"author": "Total.js",
+		"icon": "ti ti-cloud-upload",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component works with S3 compatible storage: Amazon S3, OVHcloud Object Storage, MinIO, Cloudflare R2, Wasabi and others.\n\n__Operations__: `get`, `put`, `delete`, `list` and `url` (a temporary link to download a private object). The message can choose another operation with `operation`.\n\n### Input\n\n```js\n// get\n{ key: 'invoices/2026/001.pdf' } // or only the key as a string\n{ key: 'data.json', output: 'json' } // output: buffer, text, json, base64\n{ key: 'big.zip', filename: '/tmp/big.zip' } // saves the object into a file\n\n// put\n{ key: 'data.json', data: { a: 1 } } // objects are saved as JSON\n{ key: 'hello.txt', data: 'Hello' }\n{ key: 'photo.jpg', data: Buffer, type: 'image/jpeg' }\n{ key: 'photo.jpg', data: 'base64...', encoding: 'base64' }\n{ key: 'backup.zip', filename: '/backups/today.zip' } // uploads a file\n\n// delete\n{ key: 'old.txt' }\n\n// list (up to 1000 objects, use \"token\" for the next page)\n{ prefix: 'invoices/', token: String, max: 100 }\n\n// url\n{ key: 'invoices/001.pdf', expire: 3600 } // seconds, max 7 days\n```\n\n### Output\n\n```js\n// get\n{ key, type, size, modified, data } // or \"filename\" instead of \"data\"\n\n// put\n{ key, size, etag }\n\n// list\n{ prefix, items: [{ key, size, modified, etag }], truncated: Boolean, token: String }\n\n// url\n{ key, url, expire: Date }\n```\n\n__Error output__: `{ error: String, operation: String, key: String }`\n\n### Configuration\n\n- __Endpoint__: e.g. `https://s3.gra.io.cloud.ovh.net`, `https://s3.eu-central-1.amazonaws.com` or `http://127.0.0.1:9000` for MinIO\n- __Path style__: enable it for MinIO and for servers without a wildcard certificate for buckets\n- __Limit__: the maximum size in MB of an object read into the message (files have no limit)\n- __Root directory__: when it's set, `filename` must be inside this directory. Use it whenever the filename comes from outside (e.g. from an HTTP request).\n\nAccess keys support variables, e.g. `{s3_secret}`."
 	},
 	{
 		"id": "script",
@@ -1486,6 +1642,30 @@
 		"version": "1",
 		"kind": "",
 		"readme": "The component uses server-side implementation of [Tangular template engine](https://docs.totaljs.com/components/40d06002lm50c/).\n\n## Example\n\n__Incomming data__:\n\n```js\n{\n\tapp_name: 'Total.js Flow'\n}\n```\n\n__Template__:\n\n```html\nApp name: {{ value.app_name }}\n```\n\n- `$` type `{MessageInstance}` <https://docs.totaljs.com/total4/40844001ni51c/>\n\nIn the example bellow, the $.refs.controller is only available if the message was created by the Route component:\n\n```html\nURL: {{ $.refs.controller.url }}\n```"
+	},
+	{
+		"id": "telegram",
+		"group": "Services",
+		"name": "Telegram",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/telegram.html",
+		"author": "Total.js",
+		"icon": "ti ti-telegram",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component sends messages through a Telegram bot. Create the bot with [@BotFather](https://t.me/BotFather) and copy its token.\n\n__Input__:\n\nA string is sent as a text message to the configured chat. An object can call any method of the [Telegram Bot API](https://core.telegram.org/bots/api):\n\n```js\n{\n\ttext: 'Hello', // message text\n\tchatid: '123456789', // optional, overrides the configured chat\n\tparse: 'HTML', // optional: HTML, MarkdownV2\n\tsilent: true, // optional, without notification sound\n\tmethod: 'sendMessage' // optional, e.g. sendPhoto, sendDocument, sendLocation\n\t// + any other parameter of the method (photo, caption, reply_markup...)\n}\n```\n\n__Output \"Sent\"__: the `result` object returned by Telegram.\n\n__Output \"Error\"__: `{ error: String }`\n\nThe chat ID of a user, group or channel can be read with the __Telegram receive__ component. For channels you can also use `@channelname`."
+	},
+	{
+		"id": "telegramreceive",
+		"group": "Services",
+		"name": "Telegram receive",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/telegramreceive.html",
+		"author": "Total.js",
+		"icon": "ti ti-telegram",
+		"color": "",
+		"version": "1",
+		"kind": "trigger",
+		"readme": "The component receives messages sent to a Telegram bot. It asks Telegram for new messages all the time (long polling), so your server doesn't need a public address.\n\n__Output__:\n\n```js\n{\n\ttype: 'message', // message, channel_post, edited_message, callback_query...\n\tchatid: '123456789',\n\tchattype: 'private', // private, group, supergroup, channel\n\tmessageid: Number,\n\ttext: String,\n\tfrom: { id: String, name: String, username: String },\n\tdate: Date,\n\traw: Object // the whole Telegram update\n}\n```\n\n- __Allowed chats__ (comma separated chat IDs or `@usernames`) ignores everybody else. Leave it empty to accept all chats.\n- Only one client can read a bot. If the bot has a webhook, Telegram refuses this component with error `409`.\n- Combine it with the __Telegram__ component to reply: send `{ chatid: msg.chatid, text: '...' }`."
 	},
 	{
 		"id": "telemetry",

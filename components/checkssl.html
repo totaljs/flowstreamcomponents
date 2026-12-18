@@ -1,0 +1,174 @@
+<script total>
+
+	exports.id = 'checkssl';
+	exports.name = 'Check SSL';
+	exports.group = 'Checks';
+	exports.version = '1';
+	exports.icon = 'ti ti-shield-check';
+	exports.author = 'Total.js';
+	exports.config = { host: '', port: 443, days: 14, timeout: 10000, error: 'SSL {0}: {1}' };
+	exports.inputs = [{ id: 'input', name: 'Test' }];
+	exports.outputs = [{ id: 'output', name: 'Valid' }, { id: 'error', name: 'Error' }];
+
+	const Tls = require('tls');
+
+	var check = function(host, port, timeout, callback) {
+
+		var done = false;
+		var finish = function(err, info) {
+			if (done)
+				return;
+			done = true;
+			socket.destroy();
+			callback(err, info);
+		};
+
+		// The certificate is verified by Node.js, "authorizationError" explains why it isn't trusted
+		var socket = Tls.connect({ host: host, port: port, servername: host, rejectUnauthorized: false, timeout: timeout }, function() {
+
+			var cert = socket.getPeerCertificate();
+
+			if (!cert || !cert.valid_to) {
+				finish(new Error('No certificate'));
+				return;
+			}
+
+			var info = {};
+			info.host = host;
+			info.port = port;
+			info.valid = socket.authorized;
+			info.reason = socket.authorized ? '' : (socket.authorizationError + '');
+			info.subject = cert.subject ? cert.subject.CN : '';
+			info.issuer = cert.issuer ? (cert.issuer.O || cert.issuer.CN) : '';
+			info.altnames = cert.subjectaltname ? cert.subjectaltname.split(',').map(name => name.trim().replace(/^DNS:/, '')) : [];
+			info.from = new Date(cert.valid_from);
+			info.to = new Date(cert.valid_to);
+			info.days = Math.floor((info.to.getTime() - Date.now()) / 86400000);
+			finish(null, info);
+		});
+
+		socket.on('timeout', () => finish(new Error('Timeout')));
+		socket.on('error', finish);
+	};
+
+	exports.make = function(instance, config) {
+
+		var status = {};
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+			var host = (data && typeof(data) === 'object' ? data.host : typeof(data) === 'string' ? data : '') || cfg.host;
+			var port = +(data && typeof(data) === 'object' && data.port) || +cfg.port || 443;
+
+			host = (host || '').replace(/^[a-z]+:\/\//i, '').replace(/[/:].*$/, '').trim();
+
+			var fail = function(reason, info) {
+				status = { host: host, ok: false, error: reason, days: info ? info.days : null };
+				instance.status(status);
+				var output = info ? Object.assign({}, info) : { host: host, port: port };
+				output.error = (cfg.error || '{1}').format(host, reason);
+				$.send('error', output);
+			};
+
+			if (!host) {
+				fail('No host');
+				return;
+			}
+
+			check(host, port, +cfg.timeout || 10000, function(err, info) {
+
+				if (err) {
+					fail(err.message || err.code || (err + ''));
+					return;
+				}
+
+				if (info.days < 0) {
+					fail('the certificate expired', info);
+					return;
+				}
+
+				if (!info.valid) {
+					fail('the certificate is not trusted (' + info.reason + ')', info);
+					return;
+				}
+
+				if (info.days < (+cfg.days || 0)) {
+					fail('the certificate expires in ' + info.days + ' days', info);
+					return;
+				}
+
+				status = { host: host, ok: true, error: '', days: info.days };
+				instance.status(status);
+				$.send('output', info);
+			});
+		};
+
+	};
+
+</script>
+
+<readme>
+The component checks the SSL/TLS certificate of a server: if it's trusted, if it matches the host and how many days it's valid.
+
+__Input__: a host name (`www.example.com`), `{ host: String, port: Number }`, or anything else to check the configured host. Connect e.g. a __Crontab__ to check it every day.
+
+__Output "Valid"__ and __"Error"__:
+
+```js
+{
+	host: String,
+	port: Number,
+	valid: Boolean, // trusted and matches the host
+	reason: String, // why it isn't trusted
+	subject: String,
+	issuer: String,
+	altnames: [String],
+	from: Date,
+	to: Date,
+	days: Number, // days until it expires
+	error: String // only in the "Error" output
+}
+```
+
+The __Error__ output receives the message when the certificate is not trusted, has expired, expires in less than __Days__, or the server doesn't respond.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.host" config="monospace:1;placeholder:www.example.com">Host</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.port" config="type:number;format:">Port</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.days" config="type:number;format:">Days</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!ms">Timeout</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.error" config="monospace:1;required:1">Error message format</ui-component>
+		<div class="help"><code>{0}</code> host, <code>{1}</code> reason</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				{{ if value.ok }}<div class="badge badge-green" style="width:100%">{{ value.host }} · {{ value.days }} days</div>{{ else }}<div class="red">{{ value.host }}: {{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

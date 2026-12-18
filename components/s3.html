@@ -1,0 +1,486 @@
+<script total>
+
+	exports.id = 's3';
+	exports.name = 'S3 storage';
+	exports.group = 'Files';
+	exports.version = '1';
+	exports.icon = 'ti ti-cloud-upload';
+	exports.author = 'Total.js';
+	exports.config = { endpoint: 'https://s3.amazonaws.com', region: 'us-east-1', bucket: '', accesskey: '', secretkey: '', pathstyle: false, operation: 'get', type: 'buffer', expire: 3600, limit: 20, timeout: 60000, root: '' };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+
+	const Crypto = require('crypto');
+	const Fs = require('fs');
+	const Path = require('path');
+
+	const EMPTYHASH = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+	var encode = function(value) {
+		return encodeURIComponent(value).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+	};
+
+	var sha256 = function(value) {
+		return Crypto.createHash('sha256').update(value).digest('hex');
+	};
+
+	var hmac = function(key, value) {
+		return Crypto.createHmac('sha256', key).update(value).digest();
+	};
+
+	// AWS Signature Version 4
+	// opt: { method, host, path, query: {}, headers: {}, payload: 'hash', region, accesskey, secretkey, date: Date, presign: seconds }
+	var sign = exports.sign = function(opt) {
+
+		var date = opt.date || new Date();
+		var amzdate = date.toISOString().replace(/[:-]|\.\d{3}/g, '');
+		var day = amzdate.substring(0, 8);
+		var scope = day + '/' + opt.region + '/s3/aws4_request';
+		var headers = {};
+		var query = {};
+
+		for (let key in opt.headers)
+			headers[key.toLowerCase()] = (opt.headers[key] + '').trim().replace(/\s+/g, ' ');
+
+		headers.host = opt.host;
+
+		for (let key in opt.query)
+			query[key] = opt.query[key];
+
+		var signedheaders = Object.keys(headers).sort();
+		var payload = opt.payload || EMPTYHASH;
+
+		if (opt.presign) {
+			query['X-Amz-Algorithm'] = 'AWS4-HMAC-SHA256';
+			query['X-Amz-Credential'] = opt.accesskey + '/' + scope;
+			query['X-Amz-Date'] = amzdate;
+			query['X-Amz-Expires'] = opt.presign + '';
+			query['X-Amz-SignedHeaders'] = signedheaders.join(';');
+			payload = 'UNSIGNED-PAYLOAD';
+		} else {
+			headers['x-amz-date'] = amzdate;
+			headers['x-amz-content-sha256'] = payload;
+			signedheaders = Object.keys(headers).sort();
+		}
+
+		var canonicalquery = Object.keys(query).sort().map(key => encode(key) + '=' + encode(query[key])).join('&');
+		var canonicalpath = opt.path.split('/').map(segment => encode(decodeURIComponent(segment))).join('/');
+		var canonical = [opt.method, canonicalpath, canonicalquery, signedheaders.map(key => key + ':' + headers[key] + '\n').join(''), signedheaders.join(';'), payload].join('\n');
+		var tosign = ['AWS4-HMAC-SHA256', amzdate, scope, sha256(canonical)].join('\n');
+		var key = hmac(hmac(hmac(hmac('AWS4' + opt.secretkey, day), opt.region), 's3'), 'aws4_request');
+		var signature = Crypto.createHmac('sha256', key).update(tosign).digest('hex');
+
+		if (opt.presign) {
+			query['X-Amz-Signature'] = signature;
+			return { query: Object.keys(query).sort().map(key => encode(key) + '=' + encode(query[key])).join('&'), signature: signature };
+		}
+
+		headers.authorization = 'AWS4-HMAC-SHA256 Credential=' + opt.accesskey + '/' + scope + ', SignedHeaders=' + signedheaders.join(';') + ', Signature=' + signature;
+		delete headers.host;
+		return { headers: headers, query: canonicalquery, signature: signature };
+	};
+
+	var unxml = function(value) {
+		return value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, '\'').replace(/&#(\d+);/g, (m, n) => String.fromCharCode(+n)).replace(/&amp;/g, '&');
+	};
+
+	var tag = function(xml, name) {
+		var match = xml.match(new RegExp('<' + name + '>([\\s\\S]*?)</' + name + '>'));
+		return match ? unxml(match[1]) : '';
+	};
+
+	exports.make = function(instance, config) {
+
+		var request = function(cfg, method, key, query, body, callback) {
+
+			var endpoint;
+
+			try {
+				endpoint = new URL(cfg.endpoint);
+			} catch (e) {
+				callback(new Error('Invalid endpoint'));
+				return;
+			}
+
+			var host = cfg.pathstyle ? endpoint.host : (cfg.bucket + '.' + endpoint.host);
+			var path = (cfg.pathstyle ? ('/' + cfg.bucket) : '') + '/' + (key || '').split('/').map(encode).join('/');
+			if (!key && !cfg.pathstyle)
+				path = '/';
+
+			var headers = {};
+			var payload = EMPTYHASH;
+
+			if (body && body.headers) {
+				for (let name in body.headers)
+					headers[name] = body.headers[name];
+			}
+
+			if (body && body.buffer) {
+				payload = sha256(body.buffer);
+				headers['content-length'] = body.buffer.length;
+			} else if (body && body.filename) {
+				payload = 'UNSIGNED-PAYLOAD';
+				headers['content-length'] = body.size;
+			}
+
+			var signed = sign({ method: method, host: host, path: path, query: query, headers: headers, payload: payload, region: cfg.region || 'us-east-1', accesskey: cfg.accesskey, secretkey: cfg.secretkey });
+			var transport = require(endpoint.protocol === 'http:' ? 'http' : 'https');
+			var opt = { method: method, host: endpoint.hostname, port: endpoint.port || undefined, path: path + (signed.query ? ('?' + signed.query) : ''), headers: signed.headers, timeout: +cfg.timeout || 60000 };
+
+			if (!cfg.pathstyle)
+				opt.servername = host;
+
+			opt.headers.host = host;
+
+			var done = false;
+			var finish = function(err, response, data) {
+				if (!done) {
+					done = true;
+					callback(err, response, data);
+				}
+			};
+
+			var req = transport.request(opt, function(response) {
+
+				// Downloads go straight to a file when the message asks for it
+				if (response.statusCode < 300 && body && body.download) {
+					var writer = Fs.createWriteStream(body.download);
+					writer.on('error', err => finish(err));
+					writer.on('finish', () => finish(null, response));
+					response.pipe(writer);
+					return;
+				}
+
+				var chunks = [];
+				var size = 0;
+				var limit = (+cfg.limit || 20) * 1024 * 1024;
+
+				response.on('data', function(chunk) {
+					size += chunk.length;
+					if (size > limit) {
+						req.destroy();
+						finish(new Error('The object is larger than the limit'));
+						return;
+					}
+					chunks.push(chunk);
+				});
+
+				response.on('end', function() {
+					var buffer = Buffer.concat(chunks);
+					if (response.statusCode >= 300) {
+						var xml = buffer.toString('utf8');
+						finish(new Error(tag(xml, 'Message') || tag(xml, 'Code') || ('HTTP ' + response.statusCode)), response);
+					} else
+						finish(null, response, buffer);
+				});
+
+				response.on('error', err => finish(err));
+			});
+
+			req.on('timeout', () => req.destroy(new Error('Timeout')));
+			req.on('error', err => finish(err));
+
+			if (body && body.buffer)
+				req.end(body.buffer);
+			else if (body && body.filename) {
+				var reader = Fs.createReadStream(body.filename);
+				reader.on('error', err => {
+					req.destroy();
+					finish(err);
+				});
+				reader.pipe(req);
+			} else
+				req.end();
+		};
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data && typeof($.data) === 'object' && !($.data instanceof Buffer) ? $.data : { key: typeof($.data) === 'string' ? $.data : '' };
+			var operation = data.operation || cfg.operation;
+			var key = data.key || '';
+
+			var fail = function(err) {
+				$.send('error', { error: err.message || (err + ''), operation: operation, key: key });
+			};
+
+			if (!cfg.bucket || !cfg.accesskey || !cfg.secretkey) {
+				fail('Missing bucket or keys');
+				return;
+			}
+
+			if (operation !== 'list' && !key) {
+				fail('No key');
+				return;
+			}
+
+			if (key && (key.length > 1024 || key[0] === '/')) {
+				fail('Invalid key');
+				return;
+			}
+
+			// With a root directory, local files outside of it can't be uploaded or overwritten
+			if (data.filename) {
+				var root = cfg.root ? Path.resolve(cfg.root) : '';
+				data.filename = root ? Path.resolve(root, data.filename + '') : Path.resolve(data.filename + '');
+				if (root && !data.filename.startsWith(root + Path.sep)) {
+					fail('Access denied');
+					return;
+				}
+			}
+
+			switch (operation) {
+
+				case 'put':
+
+					var headers = { 'content-type': data.type || 'application/octet-stream' };
+
+					if (data.filename) {
+						Fs.stat(data.filename, function(err, stats) {
+							if (err || !stats.isFile()) {
+								fail('File not found');
+								return;
+							}
+							if (!data.type)
+								headers['content-type'] = U.getContentType(U.getExtension(data.filename)) || 'application/octet-stream';
+							request(cfg, 'PUT', key, null, { filename: data.filename, size: stats.size, headers: headers }, function(err, response) {
+								if (err)
+									fail(err);
+								else
+									$.send('output', { operation: operation, key: key, size: stats.size, etag: (response.headers.etag || '').replace(/"/g, '') });
+							});
+						});
+						return;
+					}
+
+					var value = data.data;
+					var buffer;
+
+					if (value instanceof Buffer)
+						buffer = value;
+					else if (value != null && typeof(value) === 'object') {
+						buffer = Buffer.from(JSON.stringify(value), 'utf8');
+						if (!data.type)
+							headers['content-type'] = 'application/json';
+					} else if (value != null) {
+						buffer = Buffer.from(value + '', data.encoding === 'base64' ? 'base64' : 'utf8');
+						if (!data.type && data.encoding !== 'base64')
+							headers['content-type'] = 'text/plain; charset=utf-8';
+					} else {
+						fail('No data');
+						return;
+					}
+
+					request(cfg, 'PUT', key, null, { buffer: buffer, headers: headers }, function(err, response) {
+						if (err)
+							fail(err);
+						else
+							$.send('output', { operation: operation, key: key, size: buffer.length, etag: (response.headers.etag || '').replace(/"/g, '') });
+					});
+					return;
+
+				case 'get':
+
+					request(cfg, 'GET', key, null, data.filename ? { download: data.filename } : null, function(err, response, buffer) {
+
+						if (err) {
+							fail(err);
+							return;
+						}
+
+						var output = { operation: operation, key: key, type: response.headers['content-type'] || '', size: +response.headers['content-length'] || (buffer ? buffer.length : 0), modified: response.headers['last-modified'] ? new Date(response.headers['last-modified']) : null };
+
+						if (data.filename) {
+							output.filename = Path.resolve(data.filename);
+							$.send('output', output);
+							return;
+						}
+
+						var type = data.output || cfg.type;
+
+						try {
+							output.data = type === 'text' ? buffer.toString('utf8') : type === 'json' ? JSON.parse(buffer.toString('utf8')) : type === 'base64' ? buffer.toString('base64') : buffer;
+						} catch (e) {
+							fail('Invalid JSON');
+							return;
+						}
+
+						$.send('output', output);
+					});
+					return;
+
+				case 'delete':
+					request(cfg, 'DELETE', key, null, null, function(err) {
+						if (err)
+							fail(err);
+						else
+							$.send('output', { operation: operation, key: key });
+					});
+					return;
+
+				case 'list':
+
+					var query = { 'list-type': '2' };
+					if (data.prefix || key)
+						query.prefix = data.prefix || key;
+					if (data.token)
+						query['continuation-token'] = data.token;
+					if (data.max)
+						query['max-keys'] = data.max + '';
+
+					request(cfg, 'GET', '', query, null, function(err, response, buffer) {
+
+						if (err) {
+							fail(err);
+							return;
+						}
+
+						var xml = buffer.toString('utf8');
+						var items = [];
+
+						for (let block of (xml.match(/<Contents>[\s\S]*?<\/Contents>/g) || []))
+							items.push({ key: tag(block, 'Key'), size: +tag(block, 'Size'), modified: new Date(tag(block, 'LastModified')), etag: tag(block, 'ETag').replace(/"/g, '') });
+
+						$.send('output', { operation: operation, prefix: query.prefix || '', items: items, truncated: tag(xml, 'IsTruncated') === 'true', token: tag(xml, 'NextContinuationToken') || null });
+					});
+					return;
+
+				case 'url':
+
+					var endpoint;
+					try {
+						endpoint = new URL(cfg.endpoint);
+					} catch (e) {
+						fail('Invalid endpoint');
+						return;
+					}
+
+					var host = cfg.pathstyle ? endpoint.host : (cfg.bucket + '.' + endpoint.host);
+					var path = (cfg.pathstyle ? ('/' + cfg.bucket) : '') + '/' + key.split('/').map(encode).join('/');
+					var expire = Math.min(Math.max(+(data.expire || cfg.expire) || 3600, 1), 604800);
+					var signed = sign({ method: 'GET', host: host, path: path, region: cfg.region || 'us-east-1', accesskey: cfg.accesskey, secretkey: cfg.secretkey, presign: expire });
+					$.send('output', { operation: operation, key: key, url: endpoint.protocol + '//' + host + path + '?' + signed.query, expire: new Date(Date.now() + expire * 1000) });
+					return;
+
+				default:
+					fail('Unsupported operation');
+					return;
+			}
+		};
+
+	};
+
+</script>
+
+<readme>
+The component works with S3 compatible storage: Amazon S3, OVHcloud Object Storage, MinIO, Cloudflare R2, Wasabi and others.
+
+__Operations__: `get`, `put`, `delete`, `list` and `url` (a temporary link to download a private object). The message can choose another operation with `operation`.
+
+### Input
+
+```js
+// get
+{ key: 'invoices/2026/001.pdf' } // or only the key as a string
+{ key: 'data.json', output: 'json' } // output: buffer, text, json, base64
+{ key: 'big.zip', filename: '/tmp/big.zip' } // saves the object into a file
+
+// put
+{ key: 'data.json', data: { a: 1 } } // objects are saved as JSON
+{ key: 'hello.txt', data: 'Hello' }
+{ key: 'photo.jpg', data: Buffer, type: 'image/jpeg' }
+{ key: 'photo.jpg', data: 'base64...', encoding: 'base64' }
+{ key: 'backup.zip', filename: '/backups/today.zip' } // uploads a file
+
+// delete
+{ key: 'old.txt' }
+
+// list (up to 1000 objects, use "token" for the next page)
+{ prefix: 'invoices/', token: String, max: 100 }
+
+// url
+{ key: 'invoices/001.pdf', expire: 3600 } // seconds, max 7 days
+```
+
+### Output
+
+```js
+// get
+{ key, type, size, modified, data } // or "filename" instead of "data"
+
+// put
+{ key, size, etag }
+
+// list
+{ prefix, items: [{ key, size, modified, etag }], truncated: Boolean, token: String }
+
+// url
+{ key, url, expire: Date }
+```
+
+__Error output__: `{ error: String, operation: String, key: String }`
+
+### Configuration
+
+- __Endpoint__: e.g. `https://s3.gra.io.cloud.ovh.net`, `https://s3.eu-central-1.amazonaws.com` or `http://127.0.0.1:9000` for MinIO
+- __Path style__: enable it for MinIO and for servers without a wildcard certificate for buckets
+- __Limit__: the maximum size in MB of an object read into the message (files have no limit)
+- __Root directory__: when it's set, `filename` must be inside this directory. Use it whenever the filename comes from outside (e.g. from an HTTP request).
+
+Access keys support variables, e.g. `{s3_secret}`.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-8 m">
+				<ui-component name="input" path="?.endpoint" config="required:1;monospace:1">Endpoint</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.region" config="required:1;monospace:1">Region</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.bucket" config="required:1;monospace:1">Bucket</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.accesskey" config="required:1;monospace:1">Access key</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.secretkey" config="required:1;camouflage:1;monospace:1">Secret key</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.pathstyle" config="type:checkbox" class="m">Path style (endpoint/bucket/key)</ui-component>
+		<ui-component name="input" path="?.root" config="monospace:1;placeholder:/data/" class="m">Root directory for local files</ui-component>
+		<hr />
+		<div class="row">
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.operation" config="type:select;required:1;dirsource:get|Get,put|Put,delete|Delete,list|List,url|Temporary URL">Operation</ui-component>
+			</div>
+			<div class="col-md-3 m">
+				<ui-component name="input" path="?.type" config="type:select;dirsource:buffer|Buffer,text|Text,json|JSON,base64|Base64">Get as</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.expire" config="type:number;format:;ricon:!s">URL expire</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.limit" config="type:number;format:;ricon:!MB">Limit</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!ms">Timeout</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 5px 10px; font-size: 12px; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer><ui-bind path="$CONFIG" config="template" class="block"><script type="text/html"><span class="monospace">{{ value.bucket }}</span> · {{ value.operation | uppercase }}</script></ui-bind></footer>
+</body>
