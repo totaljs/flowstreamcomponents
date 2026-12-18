@@ -1,0 +1,151 @@
+<script total>
+
+	exports.id = 'memory';
+	exports.name = 'Memory';
+	exports.group = 'Monitoring';
+	exports.version = '2';
+	exports.icon = 'ti ti-microchip';
+	exports.author = 'Total.js';
+	exports.config = { interval: 60, limit: 0 };
+	exports.inputs = [{ id: 'input', name: 'Measure' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'alert', name: 'Alert' }];
+
+	const MB = 1024 * 1024;
+
+	var round = n => Math.round(n * 100) / 100;
+
+	// Linux: "MemAvailable" counts the cache which the system can free, "MemFree" does not
+	var meminfo = exports.meminfo = function(text) {
+		var output = {};
+		for (let line of (text || '').split('\n')) {
+			let match = line.match(/^(\w+):\s+(\d+)\s*kB/);
+			if (match)
+				output[match[1]] = +match[2] * 1024;
+		}
+		return output;
+	};
+
+	exports.make = function(instance, config) {
+
+		const Os = require('os');
+		const Fs = require('fs');
+
+		var interval = null;
+		var alert = false;
+
+		var measure = function($) {
+
+			var total = Os.totalmem();
+			var free = Os.freemem();
+			var swap = null;
+
+			if (process.platform === 'linux') {
+				try {
+					let info = meminfo(Fs.readFileSync('/proc/meminfo', 'utf8'));
+					if (info.MemAvailable != null)
+						free = info.MemAvailable;
+					if (info.SwapTotal)
+						swap = { total: round(info.SwapTotal / MB), used: round((info.SwapTotal - info.SwapFree) / MB) };
+				} catch (e) {}
+			}
+
+			var used = total - free;
+			var mem = process.memoryUsage();
+			var output = { total: round(total / MB), used: round(used / MB), free: round(free / MB), percent: total ? round(used / total * 100) : 0, flow: round(mem.rss / MB) };
+
+			if (swap)
+				output.swap = swap;
+
+			instance.status(output, 500);
+
+			if ($ && $.send)
+				$.send('output', output);
+			else
+				instance.send('output', output);
+
+			var limit = +config.limit || 0;
+			if (limit > 0) {
+				let over = output.percent >= limit;
+				if (over !== alert) {
+					alert = over;
+					instance.send('alert', { alert: over, percent: output.percent, free: output.free, limit: limit });
+				}
+			}
+		};
+
+		instance.configure = function() {
+			clearInterval(interval);
+			interval = null;
+			alert = false;
+			var seconds = +config.interval || 0;
+			if (seconds > 0)
+				interval = setInterval(measure, Math.max(seconds, 1) * 1000);
+			setImmediate(measure);
+		};
+
+		instance.message = measure;
+		instance.trigger = () => measure();
+
+		instance.close = function() {
+			clearInterval(interval);
+			interval = null;
+		};
+
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component measures the memory (RAM) of the server. It works on Linux, macOS and Windows, without extra programs.
+
+__Output__ every __Interval__ seconds (0 = only on a message or the button), sizes in MB:
+
+```js
+{
+	total: 7953.5,
+	used: 3120.25,
+	free: 4833.25, // on Linux the memory available for programs, the cache included
+	percent: 39.23,
+	flow: 180.5, // memory of this Flow process
+	swap: { total: 2048, used: 12 } // Linux only
+}
+```
+
+__Alert__: with a __Limit__ (% of used memory), `{ alert: true, percent, free, limit }` is sent once when the usage goes over the limit and `{ alert: false, ... }` once when it is back below.
+
+On macOS the system keeps a lot of memory in the cache, so the used memory looks higher than it is.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.interval" config="type:number;format:;ricon:!s">Interval</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.limit" config="type:number;format:;ricon:!%">Limit</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<button class="button exec" data-exec="FUNC.trigger">Measure</button>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div><b>{{ value.percent }} %</b>Used</div>
+				<div><b>{{ value.free | format(0) }} MB</b>Free</div>
+			</script>
+		</ui-bind>
+	</footer>
+</body>

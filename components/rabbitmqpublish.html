@@ -1,0 +1,178 @@
+<script total>
+
+	exports.id = 'rabbitmqpublish';
+	exports.name = 'RabbitMQ publish';
+	exports.group = 'RabbitMQ';
+	exports.version = '2';
+	exports.icon = 'ti ti-envelope';
+	exports.author = 'Total.js';
+	exports.config = { url: '', exchange: '', routingkey: '', persistent: true, dynamic: false };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Sent' }, { id: 'error', name: 'Error' }];
+	exports.npm = ['amqplib', 'amqp-connection-manager@4'];
+
+	exports.make = function(instance, config) {
+
+		const AMQP = require('amqp-connection-manager');
+
+		var manager = null;
+		var channel = null;
+		var cfg = {};
+		var status = { online: false, sent: 0, errors: 0, error: '' };
+
+		var refresh = function() {
+			instance.status(status, 500);
+		};
+
+		var stop = function() {
+			var tmp = { manager: manager, channel: channel };
+			manager = channel = null;
+			status.online = false;
+			tmp.channel && tmp.channel.close().catch(NOOP);
+			tmp.manager && tmp.manager.close().catch(NOOP);
+		};
+
+		instance.configure = function() {
+
+			stop();
+			cfg = instance.replace(config);
+
+			if (!(/^amqps?:\/\//i).test(cfg.url || '')) {
+				status.error = 'The URL must start with amqp:// or amqps://';
+				refresh();
+				return;
+			}
+
+			var current = manager = AMQP.connect([cfg.url], { reconnectTimeInSeconds: 5, heartbeatIntervalInSeconds: 30 });
+
+			current.on('connect', function() {
+				if (manager !== current)
+					return;
+				status.online = true;
+				status.error = '';
+				refresh();
+			});
+
+			current.on('disconnect', function(e) {
+				if (manager !== current)
+					return;
+				status.online = false;
+				status.error = e && e.err ? (e.err.message || (e.err + '')) : 'Disconnected';
+				refresh();
+			});
+
+			current.on('connectFailed', function(e) {
+				if (manager !== current)
+					return;
+				status.online = false;
+				status.error = e && e.err ? (e.err.message || (e.err + '')) : 'Connection failed';
+				refresh();
+			});
+
+			// A confirm channel: a message counts as sent only when the broker confirms it. Offline messages wait in memory.
+			channel = current.createChannel({
+				json: false,
+				setup: function(ch) {
+					// Without an exchange the routing key is a queue: it is created when it doesn't exist
+					return !cfg.exchange && cfg.routingkey ? ch.assertQueue(cfg.routingkey, { durable: true }) : null;
+				}
+			});
+
+			refresh();
+		};
+
+		instance.message = function($) {
+
+			var data = $.data;
+			var routingkey = cfg.routingkey || '';
+			var headers;
+
+			if (cfg.dynamic && data && typeof(data) === 'object' && !(data instanceof Buffer) && data.data !== undefined) {
+				routingkey = data.routingkey || data.queue || routingkey;
+				headers = data.headers && typeof(data.headers) === 'object' ? data.headers : undefined;
+				data = data.data;
+			}
+
+			var fail = function(error) {
+				status.errors++;
+				status.error = error;
+				refresh();
+				$.send('error', { error: error, routingkey: routingkey });
+			};
+
+			if (!channel) {
+				fail(status.error || 'No connection');
+				return;
+			}
+
+			if (!routingkey && !cfg.exchange) {
+				fail('No queue or routing key');
+				return;
+			}
+
+			var json = !(data instanceof Buffer) && typeof(data) !== 'string';
+			var body = data instanceof Buffer ? data : Buffer.from(json ? JSON.stringify(data === undefined ? null : data) : data, 'utf8');
+			var options = { persistent: cfg.persistent !== false, contentType: json ? 'application/json' : data instanceof Buffer ? 'application/octet-stream' : 'text/plain', headers: headers, timestamp: Math.floor(Date.now() / 1000) };
+
+			channel.publish(cfg.exchange || '', routingkey, body, options).then(function() {
+				status.sent++;
+				refresh();
+				$.send('output', { exchange: cfg.exchange || '', routingkey: routingkey, size: body.length });
+			}, err => fail(err ? (err.message || (err + '')) : 'Not confirmed'));
+		};
+
+		instance.close = stop;
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component publishes messages to RabbitMQ (AMQP 0-9-1).
+
+__URL__: `amqp://user:password@rabbit.example.com:5672/vhost`, or `amqps://` for TLS. Use variables for the password, e.g. `amqp://flow:{rabbit_password}@...`.
+
+__Exchange__ empty: the __Routing key__ is the name of a queue, the queue is created when it doesn't exist (durable). With an __Exchange__ the message goes to the exchange with the routing key.
+
+__Input__: the body of the message. Objects are sent as JSON (`content-type: application/json`), strings as text, Buffers as they are. With __Message chooses the routing key__ the message can be `{ routingkey: 'orders.created', headers: {}, data: ... }`.
+
+__Sent__: `{ exchange, routingkey, size }` when RabbitMQ confirms the message. __Error__: `{ error, routingkey }`.
+
+While the connection is down the messages wait in memory and are sent after the component reconnects. __Persistent__ messages survive a restart of RabbitMQ (in durable queues).
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.url" config="required:1;camouflage:1;monospace:1;placeholder:amqp\://user\:password@localhost\:5672" class="m">URL</ui-component>
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.exchange" config="monospace:1;placeholder:(default)">Exchange</ui-component>
+			</div>
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.routingkey" config="monospace:1;placeholder:queue name">Routing key</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.persistent" config="type:checkbox">Persistent</ui-component>
+		<ui-component name="input" path="?.dynamic" config="type:checkbox">Message chooses the routing key</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div>{{ if value.online }}<span class="green">ONLINE</span>{{ else }}<span class="red">OFFLINE</span>{{ fi }}</div>
+				<div><b>{{ value.sent | format(0) }}</b>Sent</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

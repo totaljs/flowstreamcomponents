@@ -192,6 +192,18 @@
 		"readme": "Returns a current status for your token. It utilizes the [Total.js Check API](https://docs.totaljs.com/totalapi/6c221003eo51c/#6d397001td51c).\n\n__Output data__:\n\n```js\n{\n    credits: 34.49\n}\n```"
 	},
 	{
+		"id": "checkdns",
+		"group": "Checks",
+		"name": "Check DNS",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/checkdns.html",
+		"author": "Total.js",
+		"icon": "ti ti-sitemap",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component checks DNS records, e.g. that the domain points to your server, that the MX and SPF records for mail are right, or that a change has spread.\n\n__Input__: a host name, `{ host: String, type: String, expected: String }`, or anything else to check the configured host.\n\n__Types__: `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`, `CAA`, `SRV`, `SOA`, `PTR` (the host is an IP address).\n\n__Expected__: values which must be among the records, separated by `|`. A `*` at the end matches the beginning of a record. Upper and lower case and the final dot don't matter.\n\n- A: `51.68.1.10`\n- MX: `10 mx1.example.com|20 mx2.example.com`\n- TXT: `v=spf1 include:_spf.example.com*`\n\n__Output \"Valid\"__: `{ host, type, records: [String], time: Number }`\n\n__Output \"Error\"__: `{ host, type, records, error }` when a record is missing, doesn't match or the DNS server doesn't answer.\n\n__DNS server__: e.g. `1.1.1.1` or `8.8.8.8, 9.9.9.9`. Empty = the servers of the system."
+	},
+	{
 		"id": "checkfreespace",
 		"group": "Checks",
 		"name": "Check Free space",
@@ -214,6 +226,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "This component checks a file and tries to find a"
+	},
+	{
+		"id": "checkport",
+		"group": "Checks",
+		"name": "Check port",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/checkport.html",
+		"author": "Total.js",
+		"icon": "ti ti-plug",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component checks that a TCP port answers, e.g. a database, a mail server, SSH or a device on the network.\n\n__Input__: `host`, `host:port`, `{ host: String, port: Number }`, or anything else to check the configured host and port. Connect e.g. a __Crontab__.\n\n__Output \"Open\"__: `{ host, port, open: true, time: Number }`, `time` is the connection time in ms.\n\n__Output \"Error\"__: `{ host, port, open: false, time, error: String }` when the port is closed, the host can't be found or reached, it doesn't answer in __Timeout__ ms, or it answers slower than __Slow__ ms (0 = off).\n\nThe component only opens and closes a connection, it sends no data."
 	},
 	{
 		"id": "checkpg",
@@ -372,6 +396,18 @@
 		"readme": "The component counts incoming messages."
 	},
 	{
+		"id": "cpu",
+		"group": "Monitoring",
+		"name": "CPU",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/cpu.html",
+		"author": "Total.js",
+		"icon": "ti ti-microchip",
+		"color": "",
+		"version": "2",
+		"kind": "",
+		"readme": "The component measures the CPU usage of the server in %. It works on Linux, macOS and Windows, without extra programs.\n\n__Output__ every __Interval__ seconds (0 = only on a message or the button):\n\n```js\n{\n\tcpu: 12.5, // % of all cores since the last measurement\n\tcount: 8, // number of cores\n\tload: [0.52, 0.61, 0.70], // load average 1, 5, 15 minutes (0 on Windows)\n\tmodel: 'Intel(R) Xeon(R) ...',\n\tcores: [10.2, 15.1, ...] // with \"Each core\"\n}\n```\n\n__Alert__: with a __Limit__ (%), `{ alert: true, cpu, limit }` is sent once when the usage goes over the limit and `{ alert: false, ... }` once when it is back below. Connect it e.g. to __Telegram__ or __Email__."
+	},
+	{
 		"id": "crontab",
 		"group": "Triggers",
 		"name": "Crontab",
@@ -490,6 +526,18 @@
 		"version": "4",
 		"kind": "",
 		"readme": "The component delays processing of a message."
+	},
+	{
+		"id": "hdd",
+		"group": "Monitoring",
+		"name": "Disk",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/hdd.html",
+		"author": "Total.js",
+		"icon": "ti ti-hdd",
+		"color": "",
+		"version": "2",
+		"kind": "",
+		"readme": "The component measures the free space of a disk. It works on Linux, macOS and Windows (e.g. `C:\\`), without extra programs. It needs Node.js 18.15 or newer.\n\n__Path__: a folder on the disk, more disks separated by comma, e.g. `/, /var/lib/postgresql`. A message `{ path: '/data' }` measures another path.\n\n__Output__ every __Interval__ seconds (0 = only on a message or the button), sizes in MB. More paths give an array.\n\n```js\n{ path: '/', total: 476802.5, used: 210450.1, free: 266352.4, percent: 44.14 }\n```\n\n`free` is the space which programs can use, `percent` the used part of it.\n\n__Alert__: with a __Limit__ (% used), `{ alert: true, path, percent, free, limit }` is sent once when the disk goes over the limit and `{ alert: false, ... }` once when it is back below.\n\n__Error__: `{ path, error }` for a path which can't be measured."
 	},
 	{
 		"id": "downloader",
@@ -996,6 +1044,18 @@
 		"readme": "This component measures the time taken to create and send a message."
 	},
 	{
+		"id": "memory",
+		"group": "Monitoring",
+		"name": "Memory",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/memory.html",
+		"author": "Total.js",
+		"icon": "ti ti-microchip",
+		"color": "",
+		"version": "2",
+		"kind": "",
+		"readme": "The component measures the memory (RAM) of the server. It works on Linux, macOS and Windows, without extra programs.\n\n__Output__ every __Interval__ seconds (0 = only on a message or the button), sizes in MB:\n\n```js\n{\n\ttotal: 7953.5,\n\tused: 3120.25,\n\tfree: 4833.25, // on Linux the memory available for programs, the cache included\n\tpercent: 39.23,\n\tflow: 180.5, // memory of this Flow process\n\tswap: { total: 2048, used: 12 } // Linux only\n}\n```\n\n__Alert__: with a __Limit__ (% of used memory), `{ alert: true, percent, free, limit }` is sent once when the usage goes over the limit and `{ alert: false, ... }` once when it is back below.\n\nOn macOS the system keeps a lot of memory in the cache, so the used memory looks higher than it is."
+	},
+	{
 		"id": "merge",
 		"group": "Common",
 		"name": "Merge",
@@ -1030,6 +1090,18 @@
 		"version": "1",
 		"kind": "trigger",
 		"readme": "The component triggers data into the Flow in every minute."
+	},
+	{
+		"id": "modbus",
+		"group": "Industry",
+		"name": "Modbus TCP",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/modbus.html",
+		"author": "Total.js",
+		"icon": "ti ti-industry",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component reads and writes data of PLCs, energy meters, inverters and other devices with Modbus TCP.\n\n### Reading\n\n__Operations__: __Holding registers__ (function 3), __Input registers__ (4), __Coils__ (1), __Discrete inputs__ (2).\n\nWith an __Interval__ the component reads by itself (e.g. every 5 seconds). A message reads once with the settings, or with its own: `{ operation: 'holding', address: 100, count: 2, type: 'float32', unit: 1 }`.\n\n```js\n{ operation: 'holding', unit: 1, address: 100, type: 'float32', values: [230.4, 229.8], value: 230.4 }\n```\n\n__Count__ is the number of values, not of registers: two `float32` values read four registers.\n\n__Types__ for registers: `uint16`, `int16`, `uint32`, `int32`, `float32`, `float64`. __Word order__ __Little__ swaps the 16-bit words of 32/64-bit values, as many devices store them (look for \"word swap\" or \"CDAB\" in the manual of the device).\n\n### Writing\n\n`{ operation: 'writeregister', address: 10, value: 1500 }`, `{ operation: 'writeregister', address: 10, value: [1, 2, 3] }`, `{ operation: 'writecoil', address: 3, value: true }`. A number or a boolean as the message is written with the operation and address from the settings.\n\nOutput: `{ operation, unit, address, written: Number }`\n\n__Error__: `{ error, operation, address }`, e.g. `Modbus exception 2: illegal data address` or `Timeout`.\n\nAddresses start at 0: register 40001 in many manuals is address 0 of the holding registers. The connection stays open and reconnects when needed."
 	},
 	{
 		"id": "model",
@@ -1260,6 +1332,18 @@
 		"readme": "This component uses the Ollama Web Search API to perform web searches. A valid Ollama API token is required for authentication and access to the service.\n\n__Payload__:\n\n```js\n{\n\tsearch: 'Total.js Platform'\n}\n```\n\n__Response__:\n\n```json\n[\n\t{\n\t\t\"title\": \"...\",\n\t\t\"url\": \"https://www.totaljs.com\",\n\t\t\"content\": \"...\"\n\t}\n]\n```"
 	},
 	{
+		"id": "opcua",
+		"group": "Industry",
+		"name": "OPC UA",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/opcua.html",
+		"author": "Total.js",
+		"icon": "ti ti-industry",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component reads, writes and watches values of PLCs, SCADA systems and machines with OPC UA.\n\n__Endpoint__: `opc.tcp://192.168.1.50:4840` (also with a path, e.g. `opc.tcp://server:4840/UA/Machine`).\n\n__Nodes__: one node ID per line, e.g. `ns=2;s=Machine.Temperature` or `ns=3;i=1001`. Ask the supplier of the machine for the node IDs, or look at them in a browser such as UaExpert.\n\n### Read\n\nA message reads the configured nodes, or its own: `{ nodes: ['ns=2;s=A', 'ns=2;s=B'] }`.\n\n```js\n{ node: 'ns=2;s=Temperature', value: 21.5, status: 'Good', timestamp: Date } // more nodes give an array\n```\n\n### Write\n\n`{ operation: 'write', node: 'ns=2;s=Setpoint', value: 22 }`. With the operation __Write__ a plain value is written to the first configured node. The data type is read from the node, or set it with `type` (`Double`, `Float`, `Int16`, `Int32`, `UInt16`, `Boolean`, `String`...).\n\n### Subscribe\n\nWith the operation __Subscribe__ the server sends the changes of the nodes: every change goes to the output. __Interval__ is how often the server samples and sends (ms). Messages can still read and write.\n\n### Security\n\n__Security mode__ `Sign` or `SignAndEncrypt` with the policy `Basic256Sha256` encrypts the connection. The certificates are in the folder `databases/opcua_pki` of the Flow:\n\n- The first time the component creates its own certificate in `own/certs`. Many servers must then trust it: accept the certificate \"Total.js Flow\" in the server's settings.\n- The component trusts only servers whose certificate is in `trusted/certs`. An unknown server is refused and its certificate is saved in `rejected`: check that it is your server and move the file to `trusted/certs`.\n- __Trust unknown servers__ accepts any server. The connection is still encrypted, but a fake server in the network isn't detected. Use it only to try the connection. Sign in with a user name and password or anonymously. Use variables for the password, e.g. `{opcua_password}`.\n\nThe connection stays open and reconnects by itself."
+	},
+	{
 		"id": "opensync",
 		"group": "External",
 		"name": "OpenSync",
@@ -1392,6 +1476,18 @@
 		"readme": "The component prints text as plain text format."
 	},
 	{
+		"id": "process",
+		"group": "Monitoring",
+		"name": "Process",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/process.html",
+		"author": "Total.js",
+		"icon": "ti ti-chart-bar",
+		"color": "",
+		"version": "2",
+		"kind": "",
+		"readme": "The component watches processes by name, e.g. `nginx`, `postgres`, `node`. It works on Linux, macOS and Windows.\n\n__Output__ every __Interval__ seconds (0 = only on a message or the button):\n\n```js\n{\n\tname: 'nginx',\n\trunning: true,\n\tcount: 5, // processes with this name\n\tcpu: 0.5, // % (a sum of all processes, not on Windows)\n\tmemory: 45.3, // MB\n\tuptime: 86400, // seconds since the oldest process started (not on Windows)\n\tfiles: 343, // open files (Linux, own processes only)\n\tpids: [1201, 1202]\n}\n```\n\n__Alert__: `{ alert: true, name, running: false }` once when all processes with the name stop, `{ alert: false, running: true }` once when they run again.\n\n__Name__ is a part of the program name (e.g. `postgres` finds `postgres` and `postgresql`), __Exact name__ needs the whole name. A message `{ name: 'redis' }` checks another process."
+	},
+	{
 		"id": "publish",
 		"group": "FlowStream",
 		"name": "Publish",
@@ -1426,6 +1522,30 @@
 		"version": "1",
 		"kind": "",
 		"readme": "The component initializes QueryBuilder for the PostgreSQL database. So you can use the 'API Database` component. Each connection must be separated by an alias.\n\n__Usage in API Database__:\n\n- `tbl_user` is targeted to the `default/tbl_user` alias connection\n- `anotherserver/tbl_user` will use `anotherserver` alias connection"
+	},
+	{
+		"id": "rabbitmqconsume",
+		"group": "RabbitMQ",
+		"name": "RabbitMQ consume",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/rabbitmqconsume.html",
+		"author": "Total.js",
+		"icon": "ti ti-envelope",
+		"color": "",
+		"version": "2",
+		"kind": "trigger",
+		"readme": "The component receives messages from a RabbitMQ queue (AMQP 0-9-1). The queue is created when it doesn't exist (durable).\n\n__URL__: `amqp://user:password@rabbit.example.com:5672/vhost`, or `amqps://` for TLS.\n\n__Output__: the body of the message, JSON is parsed (with __Parse JSON__ or the content type `application/json`). Details are in `message.repo.rabbitmq`:\n\n```js\n{ id: String, queue: String, exchange: String, routingkey: String, redelivered: Boolean, headers: Object, contenttype: String }\n```\n\n### Confirmation (ack)\n\n- __Automatic__: the message is confirmed as soon as it comes to the Flow. If the flow fails, the message is lost.\n- __Manual__: connect the end of the flow back to the input __Ack__ (the message was processed) or __Nack__ (the message goes back to the queue; with `{ requeue: false }` as the data it is dropped or goes to a dead-letter exchange). Messages which are never confirmed come again when the connection closes.\n\n__Prefetch__ is how many unconfirmed messages the Flow gets at once. With __Manual__ it limits how many messages are processed at the same time."
+	},
+	{
+		"id": "rabbitmqpublish",
+		"group": "RabbitMQ",
+		"name": "RabbitMQ publish",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/rabbitmqpublish.html",
+		"author": "Total.js",
+		"icon": "ti ti-envelope",
+		"color": "",
+		"version": "2",
+		"kind": "",
+		"readme": "The component publishes messages to RabbitMQ (AMQP 0-9-1).\n\n__URL__: `amqp://user:password@rabbit.example.com:5672/vhost`, or `amqps://` for TLS. Use variables for the password, e.g. `amqp://flow:{rabbit_password}@...`.\n\n__Exchange__ empty: the __Routing key__ is the name of a queue, the queue is created when it doesn't exist (durable). With an __Exchange__ the message goes to the exchange with the routing key.\n\n__Input__: the body of the message. Objects are sent as JSON (`content-type: application/json`), strings as text, Buffers as they are. With __Message chooses the routing key__ the message can be `{ routingkey: 'orders.created', headers: {}, data: ... }`.\n\n__Sent__: `{ exchange, routingkey, size }` when RabbitMQ confirms the message. __Error__: `{ error, routingkey }`.\n\nWhile the connection is down the messages wait in memory and are sent after the component reconnects. __Persistent__ messages survive a restart of RabbitMQ (in durable queues)."
 	},
 	{
 		"id": "ratelimit",
@@ -1632,6 +1752,18 @@
 		"readme": "This component sends the data next, and then waits for a defined period."
 	},
 	{
+		"id": "serialport",
+		"group": "Industry",
+		"name": "Serial port",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/serialport.html",
+		"author": "Total.js",
+		"icon": "ti ti-terminal",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component reads and writes a serial port (RS-232, RS-485 adapters, USB devices, Arduino, scales, barcode readers, GPS, modems).\n\n__Port__: e.g. `/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/serial/by-id/...` on Linux, `/dev/tty.usbserial-1410` on macOS, `COM3` on Windows. The paths in `/dev/serial/by-id/` don't change when you plug the adapter into another USB port.\n\n- __Input__: data to send (a string, an object as JSON, or a Buffer sent as it is). The __Delimiter__ is added to strings and objects.\n- __Data output__: every message received, split by the __Delimiter__ (empty = every chunk as it comes).\n- __Status output__: `{ online: Boolean, path: String }` when the port opens or closes.\n- `{ list: true }` as the message sends the list of serial ports to the output: `[{ path, manufacturer, serial, vendor, product }]`.\n\nThe component opens the port again after __Reconnect__ seconds when it is closed or not plugged in yet.\n\nOn Linux the user of the Flow needs access to the port, usually by the group `dialout`."
+	},
+	{
 		"id": "serverextension",
 		"group": "Flow",
 		"name": "Server extension",
@@ -1656,18 +1788,6 @@
 		"readme": "The component works with files on an SFTP server (SSH), e.g. bank files, exports for partners, backups.\n\n__Operations__ (the message can choose one with `operation`):\n\n- __List__: `{ path: '/in' }` → `[{ name, path, type: 'file'|'directory'|'link', size, modified }]`\n- __Get__: `{ path: '/in/report.csv' }` → `{ path, name, size, data }`. The output __File__ saves the file inside the __Root directory__ (name in `target`).\n- __Put__: `{ path: '/out/report.csv', data: Buffer|String|Object }` or `{ path: '/out/', filename: 'local.csv' }` (a file inside the __Root directory__). A Buffer as the message is uploaded to __Path__.\n- __Delete__: `{ path: '/in/old.csv' }`\n- __Make folder__: `{ path: '/out/2026' }`\n- __Rename / move__: `{ path: '/in/a.csv', to: '/done/a.csv' }`\n- __Info__: `{ path }` → `{ path, type, size, modified }`\n\nA relative path is joined with the __Path__ from the settings. A string as the message is the path.\n\n__Errors__ go to the __Error__ output: `{ error, operation, path }`.\n\n### Security\n\n- Sign in with a password or a private key (OpenSSH or PEM, with an optional passphrase). Use variables for secrets, e.g. `{sftp_password}`.\n- __Server fingerprint__ protects against a fake server. Leave it empty for the first connection: the status shows the fingerprint of the server (`SHA256:...`). Compare it with the fingerprint from your provider and copy it into the settings.\n- __Max. size__ limits downloaded and uploaded files."
 	},
 	{
-		"id": "sms",
-		"group": "Total.js API",
-		"name": "SMS",
-		"url": "https://cdn.totaljs.com/flowstream/webcomponents/sms.html",
-		"author": "Total.js",
-		"icon": "ti ti-tablet",
-		"color": "",
-		"version": "1",
-		"kind": "",
-		"readme": "The component sends a SMS message."
-	},
-	{
 		"id": "tapismsapi",
 		"group": "Total.js API Services",
 		"name": "SMS",
@@ -1678,6 +1798,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "By using this component, you can send SMS. It utilizes the [Total.js SMS API](https://docs.totaljs.com/totalapi/6c221003eo51c/#6d220001ni51c).\n\n__Input data:__\n\n```js\n{\n\tto: \"+421903163302\",\n\tbody: \"Your message ...\"\n}\n```\n\n__Output data__:\n\n```js\n{ success: true }\n```"
+	},
+	{
+		"id": "sms",
+		"group": "Total.js API",
+		"name": "SMS",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/sms.html",
+		"author": "Total.js",
+		"icon": "ti ti-tablet",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component sends a SMS message."
 	},
 	{
 		"id": "snapshot",
@@ -1726,6 +1858,18 @@
 		"version": "1",
 		"kind": "",
 		"readme": "The component executes SQL command on the specifi connection. This component depends on the `API PostgreSQL` component."
+	},
+	{
+		"id": "mssql",
+		"group": "Databases",
+		"name": "SQL Server",
+		"url": "https://cdn.totaljs.com/flowstream/webcomponents/mssql.html",
+		"author": "Total.js",
+		"icon": "ti ti-database",
+		"color": "",
+		"version": "1",
+		"kind": "",
+		"readme": "The component runs queries in Microsoft SQL Server and Azure SQL.\n\n__Connection string__:\n\n- `Server=sql.example.com,1433;Database=shop;User Id=flow;Password={sql_password};Encrypt=true`\n- `mssql://flow:password@sql.example.com:1433/shop?encrypt=true`\n\nUse `TrustServerCertificate=true` only for servers with a self-signed certificate in your own network.\n\n### Query in the settings (recommended)\n\n```sql\nSELECT id, name, total FROM orders WHERE customer = @customer AND created >= @from\n```\n\nThe values of `@customer` and `@from` come from the message: `{ customer: 'C-100', from: '2026-01-01' }`. They are sent as parameters, never joined into the SQL, so a value can't change the query. Missing values are `NULL`, objects are sent as JSON. `@a.b` is not supported, use `@a` with `{ a: ... }`.\n\n### Query in the message\n\nWhen the settings have no query, the message can bring one: `{ query: 'SELECT * FROM products WHERE id = @id', params: { id: 5 } }`. Use it only when the messages come from your own flow, not from users.\n\n### Output\n\n- `SELECT`: an array of rows, with __First row__ only the first row (or `null`)\n- more `SELECT`s in one query: an array of arrays\n- `INSERT`, `UPDATE`, `DELETE`: `{ affected: Number }`\n- __Path__ puts the result into the message (e.g. `customer.orders`) instead of replacing it\n\n__Error output__: `{ error: String }`"
 	},
 	{
 		"id": "sqlite3",

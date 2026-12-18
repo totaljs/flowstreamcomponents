@@ -1,0 +1,147 @@
+<script total>
+
+	exports.id = 'checkport';
+	exports.name = 'Check port';
+	exports.group = 'Checks';
+	exports.version = '1';
+	exports.icon = 'ti ti-plug';
+	exports.author = 'Total.js';
+	exports.config = { host: '', port: 80, timeout: 5000, slow: 0, error: 'Port {0}: {1}' };
+	exports.inputs = [{ id: 'input', name: 'Test' }];
+	exports.outputs = [{ id: 'output', name: 'Open' }, { id: 'error', name: 'Error' }];
+
+	const Net = require('net');
+
+	var check = exports.check = function(host, port, timeout, callback) {
+
+		var done = false;
+		var start = process.hrtime.bigint();
+
+		var finish = function(err) {
+			if (done)
+				return;
+			done = true;
+			socket.destroy();
+			callback(err, Math.round(Number(process.hrtime.bigint() - start) / 1e5) / 10);
+		};
+
+		var socket = Net.connect({ host: host, port: port });
+		socket.setTimeout(timeout);
+		socket.on('connect', () => finish(null));
+		socket.on('timeout', () => finish(new Error('timeout')));
+		socket.on('error', function(err) {
+			var reason = err.code === 'ECONNREFUSED' ? 'closed' : err.code === 'ENOTFOUND' || err.code === 'EAI_AGAIN' ? 'host not found' : err.code === 'EHOSTUNREACH' || err.code === 'ENETUNREACH' ? 'unreachable' : (err.message || err.code || 'error');
+			finish(new Error(reason));
+		});
+	};
+
+	exports.make = function(instance, config) {
+
+		var status = {};
+
+		instance.message = function($) {
+
+			var cfg = instance.replace(config);
+			var data = $.data;
+			var host = (data && typeof(data) === 'object' ? data.host : typeof(data) === 'string' ? data : '') || cfg.host;
+			var port = +(data && typeof(data) === 'object' && data.port) || +cfg.port;
+			var timeout = +cfg.timeout || 5000;
+
+			host = (host || '').replace(/^[a-z]+:\/\//i, '').replace(/\/.*$/, '').trim();
+
+			// "host:port" in the message
+			var match = host.match(/^([^:\[\]]+):(\d+)$/);
+			if (match) {
+				host = match[1];
+				port = +match[2];
+			}
+
+			host = host.replace(/^\[|\]$/g, '');
+
+			var fail = function(reason, time) {
+				status = { host: host, port: port, ok: false, error: reason };
+				instance.status(status);
+				$.send('error', { host: host, port: port, open: false, time: time, error: (cfg.error || '{1}').format(host + ':' + port, reason) });
+			};
+
+			if (!host) {
+				fail('No host');
+				return;
+			}
+
+			if (!(port > 0 && port < 65536)) {
+				fail('Invalid port');
+				return;
+			}
+
+			check(host, port, timeout, function(err, time) {
+
+				if (err) {
+					fail(err.message, time);
+					return;
+				}
+
+				var slow = +cfg.slow || 0;
+				if (slow > 0 && time > slow) {
+					fail('slow answer (' + time + ' ms)', time);
+					return;
+				}
+
+				status = { host: host, port: port, ok: true, time: time };
+				instance.status(status);
+				$.send('output', { host: host, port: port, open: true, time: time });
+			});
+		};
+	};
+
+</script>
+
+<readme>
+The component checks that a TCP port answers, e.g. a database, a mail server, SSH or a device on the network.
+
+__Input__: `host`, `host:port`, `{ host: String, port: Number }`, or anything else to check the configured host and port. Connect e.g. a __Crontab__.
+
+__Output "Open"__: `{ host, port, open: true, time: Number }`, `time` is the connection time in ms.
+
+__Output "Error"__: `{ host, port, open: false, time, error: String }` when the port is closed, the host can't be found or reached, it doesn't answer in __Timeout__ ms, or it answers slower than __Slow__ ms (0 = off).
+
+The component only opens and closes a connection, it sends no data.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.host" config="monospace:1;placeholder:db.example.com">Host</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.port" config="type:number;format:">Port</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!ms">Timeout</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.slow" config="type:number;format:;ricon:!ms">Slow</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.error" config="monospace:1;required:1">Error message format</ui-component>
+		<div class="help"><code>{0}</code> host:port, <code>{1}</code> reason</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				{{ if value.ok }}<div class="badge badge-green" style="width:100%">{{ value.host }}:{{ value.port }} · {{ value.time }} ms</div>{{ else }}<div class="red">{{ value.host }}:{{ value.port }}: {{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

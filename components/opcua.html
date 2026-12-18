@@ -1,0 +1,400 @@
+<script total>
+
+	exports.id = 'opcua';
+	exports.name = 'OPC UA';
+	exports.group = 'Industry';
+	exports.version = '1';
+	exports.icon = 'ti ti-industry';
+	exports.author = 'Total.js';
+	exports.config = { endpoint: '', security: 'None', policy: 'None', accept: false, username: '', password: '', operation: 'read', nodes: '', interval: 1000, timeout: 10 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+	exports.npm = ['node-opcua-client@2'];
+
+	// OPC UA values as plain JSON values
+	var simplify = exports.simplify = function(value) {
+		if (value == null)
+			return null;
+		if (value instanceof Date || typeof(value) !== 'object')
+			return value;
+		if (value instanceof Buffer)
+			return value.toString('base64');
+		if (ArrayBuffer.isView(value))
+			return Array.from(value);
+		if (value instanceof Array)
+			return value.map(simplify);
+		if (value.text !== undefined && value.locale !== undefined)
+			return value.text;
+		if (value.name !== undefined && value.namespaceIndex !== undefined)
+			return value.name;
+		return value.toString ? value.toString() : value;
+	};
+
+	var parsenodes = exports.parsenodes = function(value) {
+		return (value instanceof Array ? value : (value || '').split(/\n|,(?=\s*ns=|\s*i=)/)).map(item => (item + '').trim()).filter(Boolean);
+	};
+
+	// One certificate store per Flow: our own certificate, trusted and rejected server certificates
+	exports.MANAGERS = {};
+
+	var certificates = function(accept) {
+		var key = accept ? 'accept' : 'strict';
+		if (!exports.MANAGERS[key]) {
+			const { OPCUACertificateManager } = require('node-opcua-certificate-manager');
+			let manager = new OPCUACertificateManager({ rootFolder: PATH.databases('opcua_pki'), automaticallyAcceptUnknownCertificate: !!accept });
+			exports.MANAGERS[key] = manager.initialize().then(() => manager);
+		}
+		return exports.MANAGERS[key];
+	};
+
+	exports.make = function(instance, config) {
+
+		const UA = require('node-opcua-client');
+
+		var client = null;
+		var session = null;
+		var subscription = null;
+		var connecting = null;
+		var closed = false;
+		var cfg = {};
+		var status = { online: false, reads: 0, writes: 0, changes: 0, error: '' };
+
+		var refresh = function() {
+			instance.status(status, 500);
+		};
+
+		var disconnect = async function() {
+			var tmp = { client: client, session: session, subscription: subscription };
+			client = session = subscription = null;
+			connecting = null;
+			status.online = false;
+			try {
+				tmp.subscription && await tmp.subscription.terminate();
+			} catch (e) {}
+			try {
+				tmp.session && await tmp.session.close();
+			} catch (e) {}
+			try {
+				tmp.client && await tmp.client.disconnect();
+			} catch (e) {}
+		};
+
+		var connect = function() {
+
+			if (session)
+				return Promise.resolve(session);
+
+			if (connecting)
+				return connecting;
+
+			connecting = (async function() {
+
+				var options = {};
+				options.applicationName = 'Total.js Flow';
+				options.endpointMustExist = false;
+				options.keepSessionAlive = true;
+				options.requestedSessionTimeout = 60000;
+				options.connectionStrategy = { initialDelay: 1000, maxDelay: 10000, maxRetry: 2 };
+				options.securityMode = UA.MessageSecurityMode[cfg.security] || UA.MessageSecurityMode.None;
+				options.securityPolicy = UA.SecurityPolicy[cfg.policy] || UA.SecurityPolicy.None;
+				options.transportTimeout = (+cfg.timeout || 10) * 1000;
+				options.clientCertificateManager = await certificates(cfg.accept === true);
+
+				var current = UA.OPCUAClient.create(options);
+
+				current.on('connection_lost', function() {
+					status.online = false;
+					status.error = 'Connection lost, reconnecting';
+					refresh();
+				});
+
+				current.on('connection_reestablished', function() {
+					status.online = true;
+					status.error = '';
+					refresh();
+				});
+
+				try {
+					await current.connect(cfg.endpoint);
+					let identity = cfg.username ? { type: UA.UserTokenType.UserName, userName: cfg.username, password: cfg.password || '' } : { type: UA.UserTokenType.Anonymous };
+					let created = await current.createSession(identity);
+					if (closed || client) {
+						// Closed or configured again in the meantime
+						await created.close().catch(NOOP);
+						await current.disconnect().catch(NOOP);
+						throw new Error('Closed');
+					}
+					client = current;
+					session = created;
+					session.on('session_closed', function() {
+						if (session === created) {
+							session = null;
+							status.online = false;
+							refresh();
+						}
+					});
+					status.online = true;
+					status.error = '';
+					refresh();
+					return session;
+				} catch (e) {
+					await current.disconnect().catch(NOOP);
+					throw e;
+				} finally {
+					connecting = null;
+				}
+			})();
+
+			return connecting;
+		};
+
+		var errortext = function(err) {
+			var text = err ? (err.message || (err + '')) : 'Error';
+			// node-opcua puts long details into the message: only the first line
+			return text.split('\n')[0].substring(0, 300);
+		};
+
+		var read = async function(nodes) {
+			var current = await connect();
+			var values = await current.read(nodes.map(node => ({ nodeId: node, attributeId: UA.AttributeIds.Value })));
+			return nodes.map((node, index) => {
+				let dv = values[index];
+				return { node: node, value: simplify(dv.value ? dv.value.value : null), status: dv.statusCode ? dv.statusCode.name : 'Good', timestamp: dv.sourceTimestamp || dv.serverTimestamp || null };
+			});
+		};
+
+		var write = async function(node, value, type) {
+
+			var current = await connect();
+			var datatype = type ? UA.DataType[type] : null;
+
+			// The data type of the node is read when the message doesn't say it
+			if (!datatype) {
+				let dv = await current.read({ nodeId: node, attributeId: UA.AttributeIds.DataType });
+				let id = dv && dv.value && dv.value.value;
+				datatype = id && id.namespace === 0 && UA.DataType[id.value] ? id.value : null;
+				if (!datatype)
+					throw new Error('Unknown data type of ' + node + ', set "type"');
+			}
+
+			var name = UA.DataType[datatype];
+			if ((/^(S?Byte|U?Int(16|32)|Float|Double)$/).test(name))
+				value = +value;
+			else if (name === 'Boolean')
+				value = value === true || value === 'true' || value === 1 || value === '1';
+			else if (name === 'String')
+				value = value == null ? '' : (value + '');
+			else if (name === 'DateTime')
+				value = new Date(value);
+
+			var code = await current.write({ nodeId: node, attributeId: UA.AttributeIds.Value, value: { value: { dataType: datatype, value: value } } });
+			if (code !== UA.StatusCodes.Good && code.name !== 'Good')
+				throw new Error('Write failed: ' + code.name);
+
+			return { node: node, value: value, type: name, status: 'Good' };
+		};
+
+		var subscribe = async function() {
+
+			var nodes = parsenodes(cfg.nodes);
+			if (!nodes.length)
+				return;
+
+			var current = await connect();
+			var interval = Math.max(+cfg.interval || 1000, 50);
+
+			subscription = UA.ClientSubscription.create(current, { requestedPublishingInterval: interval, requestedLifetimeCount: 600, requestedMaxKeepAliveCount: 20, maxNotificationsPerPublish: 1000, publishingEnabled: true, priority: 10 });
+
+			subscription.on('error', function(err) {
+				status.error = errortext(err);
+				refresh();
+			});
+
+			for (let node of nodes) {
+				let item = UA.ClientMonitoredItem.create(subscription, { nodeId: node, attributeId: UA.AttributeIds.Value }, { samplingInterval: interval, discardOldest: true, queueSize: 10 }, UA.TimestampsToReturn.Both);
+				item.on('changed', function(dv) {
+					status.changes++;
+					refresh();
+					instance.send('output', { node: node, value: simplify(dv.value ? dv.value.value : null), status: dv.statusCode ? dv.statusCode.name : 'Good', timestamp: dv.sourceTimestamp || dv.serverTimestamp || new Date() });
+				});
+				item.on('err', function(message) {
+					instance.send('error', { node: node, error: errortext(message) });
+				});
+			}
+		};
+
+		instance.configure = function() {
+
+			disconnect().then(function() {
+
+				cfg = instance.replace(config);
+
+				if (!cfg.endpoint || !(/^opc\.tcp:\/\//i).test(cfg.endpoint)) {
+					status.error = 'The endpoint must start with opc.tcp://';
+					refresh();
+					return;
+				}
+
+				if (cfg.operation === 'subscribe') {
+					subscribe().catch(function(err) {
+						status.error = errortext(err);
+						refresh();
+						instance.send('error', { error: status.error });
+					});
+				}
+
+				refresh();
+			});
+		};
+
+		instance.message = function($) {
+
+			var data = $.data && typeof($.data) === 'object' && !($.data instanceof Array) ? $.data : {};
+			var operation = data.operation || (cfg.operation === 'write' ? 'write' : 'read');
+
+			var fail = function(err) {
+				status.error = errortext(err);
+				refresh();
+				$.send('error', { error: status.error, operation: operation });
+			};
+
+			if (!cfg.endpoint) {
+				fail('No endpoint');
+				return;
+			}
+
+			if (operation === 'write') {
+
+				// { node, value, type } or a value for the first configured node
+				let node = data.node || parsenodes(cfg.nodes)[0];
+				let value = data.value !== undefined ? data.value : $.data;
+
+				if (!node || value === undefined || (value && typeof(value) === 'object' && !(value instanceof Date))) {
+					fail('Writing needs "node" and "value"');
+					return;
+				}
+
+				write(node, value, data.type).then(function(output) {
+					status.writes++;
+					refresh();
+					$.send('output', output);
+				}, fail);
+				return;
+			}
+
+			var nodes = parsenodes(data.nodes || data.node || ($.data instanceof Array ? $.data : null) || cfg.nodes);
+
+			if (!nodes.length) {
+				fail('No nodes');
+				return;
+			}
+
+			read(nodes).then(function(values) {
+				status.reads++;
+				refresh();
+				// One node gives one object, more nodes an array
+				$.send('output', values.length === 1 ? values[0] : values);
+			}, fail);
+		};
+
+		instance.close = function() {
+			closed = true;
+			disconnect();
+		};
+
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component reads, writes and watches values of PLCs, SCADA systems and machines with OPC UA.
+
+__Endpoint__: `opc.tcp://192.168.1.50:4840` (also with a path, e.g. `opc.tcp://server:4840/UA/Machine`).
+
+__Nodes__: one node ID per line, e.g. `ns=2;s=Machine.Temperature` or `ns=3;i=1001`. Ask the supplier of the machine for the node IDs, or look at them in a browser such as UaExpert.
+
+### Read
+
+A message reads the configured nodes, or its own: `{ nodes: ['ns=2;s=A', 'ns=2;s=B'] }`.
+
+```js
+{ node: 'ns=2;s=Temperature', value: 21.5, status: 'Good', timestamp: Date } // more nodes give an array
+```
+
+### Write
+
+`{ operation: 'write', node: 'ns=2;s=Setpoint', value: 22 }`. With the operation __Write__ a plain value is written to the first configured node. The data type is read from the node, or set it with `type` (`Double`, `Float`, `Int16`, `Int32`, `UInt16`, `Boolean`, `String`...).
+
+### Subscribe
+
+With the operation __Subscribe__ the server sends the changes of the nodes: every change goes to the output. __Interval__ is how often the server samples and sends (ms). Messages can still read and write.
+
+### Security
+
+__Security mode__ `Sign` or `SignAndEncrypt` with the policy `Basic256Sha256` encrypts the connection. The certificates are in the folder `databases/opcua_pki` of the Flow:
+
+- The first time the component creates its own certificate in `own/certs`. Many servers must then trust it: accept the certificate "Total.js Flow" in the server's settings.
+- The component trusts only servers whose certificate is in `trusted/certs`. An unknown server is refused and its certificate is saved in `rejected`: check that it is your server and move the file to `trusted/certs`.
+- __Trust unknown servers__ accepts any server. The connection is still encrypted, but a fake server in the network isn't detected. Use it only to try the connection. Sign in with a user name and password or anonymously. Use variables for the password, e.g. `{opcua_password}`.
+
+The connection stays open and reconnects by itself.
+</readme>
+
+<settings>
+	<div class="padding">
+		<ui-component name="input" path="?.endpoint" config="required:1;monospace:1;placeholder:opc.tcp\://192.168.1.50\:4840" class="m">Endpoint</ui-component>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.security" config="type:select;required:1;dirsource:None|None,Sign|Sign,SignAndEncrypt|Sign and encrypt">Security mode</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.policy" config="type:select;required:1;dirsource:None|None,Basic256Sha256|Basic256Sha256,Aes128_Sha256_RsaOaep|Aes128_Sha256_RsaOaep,Aes256_Sha256_RsaPss|Aes256_Sha256_RsaPss">Security policy</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!s">Timeout</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.accept" config="type:checkbox" class="m">Trust unknown servers</ui-component>
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.username" config="monospace:1;placeholder:anonymous">User name</ui-component>
+			</div>
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.password" config="camouflage:1;monospace:1">Password</ui-component>
+			</div>
+		</div>
+		<hr />
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.operation" config="type:select;required:1;dirsource:read|Read,write|Write,subscribe|Subscribe">Operation</ui-component>
+			</div>
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.interval" config="type:number;format:;ricon:!ms">Interval</ui-component>
+			</div>
+		</div>
+		<ui-component name="input" path="?.nodes" config="type:multiline;monospace:1;height:100;placeholder:ns=2;s=Machine.Temperature">Nodes</ui-component>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div>{{ if value.online }}<span class="green">ONLINE</span>{{ else }}<span class="red">OFFLINE</span>{{ fi }}</div>
+				<div><b>{{ value.reads | format(0) }}</b>Reads</div>
+				<div><b>{{ value.writes | format(0) }}</b>Writes</div>
+				{{ if value.changes }}<div><b>{{ value.changes | format(0) }}</b>Changes</div>{{ fi }}
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>

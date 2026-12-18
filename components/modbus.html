@@ -1,0 +1,491 @@
+<script total>
+
+	exports.id = 'modbus';
+	exports.name = 'Modbus TCP';
+	exports.group = 'Industry';
+	exports.version = '1';
+	exports.icon = 'ti ti-industry';
+	exports.author = 'Total.js';
+	exports.config = { host: '', port: 502, unit: 1, operation: 'holding', address: 0, count: 1, type: 'uint16', wordorder: 'big', interval: 0, timeout: 3000 };
+	exports.inputs = [{ id: 'input', name: 'Input' }];
+	exports.outputs = [{ id: 'output', name: 'Output' }, { id: 'error', name: 'Error' }];
+
+	const FUNCTIONS = { coils: 1, discrete: 2, holding: 3, input: 4, writecoil: 5, writeregister: 6, writecoils: 15, writeregisters: 16 };
+	const EXCEPTIONS = { 1: 'illegal function', 2: 'illegal data address', 3: 'illegal data value', 4: 'server device failure', 5: 'acknowledge', 6: 'server device busy', 10: 'gateway path unavailable', 11: 'gateway target failed to respond' };
+	const SIZES = { uint16: 1, int16: 1, uint32: 2, int32: 2, float32: 2, float64: 4 };
+
+	// Registers (16 bit words) → values. "little" word order swaps the words of 32/64 bit values (common in PLCs)
+	var decode = exports.decode = function(registers, type, wordorder) {
+		var size = SIZES[type] || 1;
+		var output = [];
+		for (let i = 0; i + size <= registers.length; i += size) {
+			let words = registers.slice(i, i + size);
+			if (wordorder === 'little')
+				words.reverse();
+			let buffer = Buffer.alloc(size * 2);
+			words.forEach((word, index) => buffer.writeUInt16BE(word, index * 2));
+			switch (type) {
+				case 'int16': output.push(buffer.readInt16BE(0)); break;
+				case 'uint32': output.push(buffer.readUInt32BE(0)); break;
+				case 'int32': output.push(buffer.readInt32BE(0)); break;
+				case 'float32': output.push(+buffer.readFloatBE(0).toPrecision(7)); break;
+				case 'float64': output.push(buffer.readDoubleBE(0)); break;
+				default: output.push(buffer.readUInt16BE(0)); break;
+			}
+		}
+		return output;
+	};
+
+	// Values → registers
+	var encode = exports.encode = function(values, type, wordorder) {
+		var size = SIZES[type] || 1;
+		var registers = [];
+		for (let value of values) {
+			let buffer = Buffer.alloc(size * 2);
+			value = +value;
+			switch (type) {
+				case 'int16': buffer.writeInt16BE(value, 0); break;
+				case 'uint32': buffer.writeUInt32BE(value, 0); break;
+				case 'int32': buffer.writeInt32BE(value, 0); break;
+				case 'float32': buffer.writeFloatBE(value, 0); break;
+				case 'float64': buffer.writeDoubleBE(value, 0); break;
+				default: buffer.writeUInt16BE(value, 0); break;
+			}
+			let words = [];
+			for (let i = 0; i < size; i++)
+				words.push(buffer.readUInt16BE(i * 2));
+			if (wordorder === 'little')
+				words.reverse();
+			registers.push.apply(registers, words);
+		}
+		return registers;
+	};
+
+	// The request PDU: function code + data
+	var request = exports.request = function(fn, address, count, values) {
+		var pdu;
+		switch (fn) {
+			case 1:
+			case 2:
+			case 3:
+			case 4:
+				pdu = Buffer.alloc(5);
+				pdu.writeUInt16BE(address, 1);
+				pdu.writeUInt16BE(count, 3);
+				break;
+			case 5:
+				pdu = Buffer.alloc(5);
+				pdu.writeUInt16BE(address, 1);
+				pdu.writeUInt16BE(values[0] ? 0xFF00 : 0, 3);
+				break;
+			case 6:
+				pdu = Buffer.alloc(5);
+				pdu.writeUInt16BE(address, 1);
+				pdu.writeUInt16BE(values[0], 3);
+				break;
+			case 15:
+				let bytes = Math.ceil(values.length / 8);
+				pdu = Buffer.alloc(6 + bytes);
+				pdu.writeUInt16BE(address, 1);
+				pdu.writeUInt16BE(values.length, 3);
+				pdu[5] = bytes;
+				values.forEach((value, index) => value && (pdu[6 + (index >> 3)] |= 1 << (index & 7)));
+				break;
+			case 16:
+				pdu = Buffer.alloc(6 + values.length * 2);
+				pdu.writeUInt16BE(address, 1);
+				pdu.writeUInt16BE(values.length, 3);
+				pdu[5] = values.length * 2;
+				values.forEach((value, index) => pdu.writeUInt16BE(value, 6 + index * 2));
+				break;
+		}
+		pdu[0] = fn;
+		return pdu;
+	};
+
+	exports.make = function(instance, config) {
+
+		const Net = require('net');
+
+		var socket = null;
+		var connected = false;
+		var connecting = [];
+		var pending = new Map();
+		var transaction = 0;
+		var buffer = Buffer.alloc(0);
+		var timer = null;
+		var closed = false;
+		var cfg = {};
+		var status = { online: false, reads: 0, writes: 0, errors: 0, error: '' };
+
+		var refresh = function() {
+			instance.status(status, 500);
+		};
+
+		var failall = function(err) {
+			for (let [, item] of pending) {
+				clearTimeout(item.timeout);
+				item.callback(err);
+			}
+			pending.clear();
+		};
+
+		var disconnect = function() {
+			if (socket) {
+				socket.removeAllListeners();
+				socket.on('error', NOOP);
+				socket.destroy();
+				socket = null;
+			}
+			connected = false;
+			status.online = false;
+			buffer = Buffer.alloc(0);
+			failall(new Error('The connection was closed'));
+		};
+
+		// Responses: MBAP header (7 bytes) + PDU, matched by the transaction ID
+		var ondata = function(chunk) {
+			buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
+			while (buffer.length >= 7) {
+				let length = buffer.readUInt16BE(4);
+				if (length < 2 || length > 260) {
+					disconnect();
+					return;
+				}
+				if (buffer.length < 6 + length)
+					break;
+				let id = buffer.readUInt16BE(0);
+				let pdu = buffer.subarray(7, 6 + length);
+				buffer = buffer.subarray(6 + length);
+				let item = pending.get(id);
+				if (item) {
+					pending.delete(id);
+					clearTimeout(item.timeout);
+					if (pdu[0] & 0x80)
+						item.callback(new Error('Modbus exception ' + pdu[1] + ': ' + (EXCEPTIONS[pdu[1]] || 'unknown')));
+					else if (pdu[0] !== item.fn)
+						item.callback(new Error('Unexpected response'));
+					else
+						item.callback(null, pdu);
+				}
+			}
+		};
+
+		var connect = function(callback) {
+
+			if (connected) {
+				callback(null);
+				return;
+			}
+
+			connecting.push(callback);
+
+			if (socket)
+				return;
+
+			var current = socket = Net.connect({ host: cfg.host, port: +cfg.port || 502 });
+			current.setNoDelay(true);
+			current.setTimeout((+cfg.timeout || 3000) * 2);
+
+			var flush = function(err) {
+				var list = connecting;
+				connecting = [];
+				for (let fn of list)
+					fn(err);
+			};
+
+			current.on('connect', function() {
+				current.setTimeout(0);
+				connected = true;
+				status.online = true;
+				status.error = '';
+				refresh();
+				flush(null);
+			});
+
+			current.on('timeout', () => current.destroy(new Error('Connection timeout')));
+			current.on('data', ondata);
+			current.on('error', function(err) {
+				status.error = err.message || err.code;
+				refresh();
+			});
+
+			current.on('close', function() {
+				if (socket !== current)
+					return;
+				socket = null;
+				connected = false;
+				status.online = false;
+				refresh();
+				flush(new Error(status.error || 'The connection was closed'));
+				failall(new Error('The connection was closed'));
+			});
+		};
+
+		var execute = function(opt, callback) {
+
+			var fn = FUNCTIONS[opt.operation];
+			if (!fn) {
+				callback(new Error('Unsupported operation'));
+				return;
+			}
+
+			var address = Math.round(+opt.address || 0);
+			var unit = Math.round(opt.unit != null ? +opt.unit : 1);
+			var type = SIZES[opt.type] ? opt.type : 'uint16';
+			var count = Math.round(+opt.count || 1);
+			var values = null;
+
+			if (address < 0 || address > 65535 || unit < 0 || unit > 255) {
+				callback(new Error('Invalid address or unit'));
+				return;
+			}
+
+			if (fn >= 5) {
+				values = opt.value instanceof Array ? opt.value : [opt.value];
+				if (!values.length || values.some(value => value == null || (typeof(value) !== 'boolean' && !isFinite(+value)))) {
+					callback(new Error('No value to write'));
+					return;
+				}
+				if (fn === 5 || fn === 15)
+					values = values.map(value => value === true || value === 1 || value === '1' || value === 'true');
+				else
+					values = encode(values, type, opt.wordorder);
+
+				if (fn === 6 && values.length > 1)
+					fn = 16;
+				if (fn === 5 && values.length > 1)
+					fn = 15;
+				if (values.length > (fn === 15 ? 1968 : 123)) {
+					callback(new Error('Too many values'));
+					return;
+				}
+			} else {
+				// The count is in values, a register read needs more words for 32/64 bit types
+				if (fn === 3 || fn === 4)
+					count = count * (SIZES[type] || 1);
+				if (count < 1 || count > (fn <= 2 ? 2000 : 125)) {
+					callback(new Error('Invalid count'));
+					return;
+				}
+			}
+
+			connect(function(err) {
+
+				if (err) {
+					callback(err);
+					return;
+				}
+
+				transaction = (transaction + 1) & 0xFFFF;
+
+				var id = transaction;
+				var pdu = request(fn, address, count, values);
+				var header = Buffer.alloc(7);
+				header.writeUInt16BE(id, 0);
+				header.writeUInt16BE(0, 2);
+				header.writeUInt16BE(pdu.length + 1, 4);
+				header[6] = unit;
+
+				var item = {};
+				item.fn = fn;
+				item.callback = function(err, response) {
+
+					if (err) {
+						callback(err);
+						return;
+					}
+
+					var output = { operation: opt.operation, unit: unit, address: address };
+
+					switch (fn) {
+						case 1:
+						case 2:
+							output.values = [];
+							for (let i = 0; i < count; i++)
+								output.values.push(!!(response[2 + (i >> 3)] & (1 << (i & 7))));
+							break;
+						case 3:
+						case 4:
+							let registers = [];
+							for (let i = 0; i < response[1] / 2; i++)
+								registers.push(response.readUInt16BE(2 + i * 2));
+							output.type = type;
+							output.values = decode(registers, type, opt.wordorder);
+							break;
+						default:
+							output.written = fn === 5 || fn === 6 ? 1 : response.readUInt16BE(3);
+							break;
+					}
+
+					if (output.values)
+						output.value = output.values[0];
+
+					callback(null, output);
+				};
+
+				item.timeout = setTimeout(function() {
+					if (pending.delete(id))
+						callback(new Error('Timeout'));
+				}, +cfg.timeout || 3000);
+
+				pending.set(id, item);
+				socket.write(Buffer.concat([header, pdu]));
+			});
+		};
+
+		var run = function($) {
+
+			var data = $ && $.data && typeof($.data) === 'object' ? $.data : {};
+			var opt = {};
+
+			opt.operation = data.operation || cfg.operation;
+			opt.address = data.address != null ? data.address : cfg.address;
+			opt.count = data.count != null ? data.count : cfg.count;
+			opt.unit = data.unit != null ? data.unit : cfg.unit;
+			opt.type = data.type || cfg.type;
+			opt.wordorder = data.wordorder || cfg.wordorder;
+			opt.value = data.value !== undefined ? data.value : ($ && (typeof($.data) !== 'object' || $.data == null) ? $.data : undefined);
+
+			execute(opt, function(err, output) {
+
+				if (err) {
+					status.errors++;
+					status.error = err.message;
+					refresh();
+					let error = { error: err.message, operation: opt.operation, address: opt.address };
+					$ ? $.send('error', error) : instance.send('error', error);
+					return;
+				}
+
+				if (output.values)
+					status.reads++;
+				else
+					status.writes++;
+
+				status.error = '';
+				refresh();
+				$ ? $.send('output', output) : instance.send('output', output);
+			});
+		};
+
+		instance.configure = function() {
+			clearInterval(timer);
+			timer = null;
+			disconnect();
+			cfg = instance.replace(config);
+			if (!cfg.host) {
+				status.error = 'No host';
+				refresh();
+				return;
+			}
+			var seconds = +cfg.interval || 0;
+			if (seconds > 0)
+				timer = setInterval(() => !closed && run(null), Math.max(seconds, 0.1) * 1000);
+			refresh();
+		};
+
+		instance.message = run;
+		instance.trigger = () => run(null);
+
+		instance.close = function() {
+			closed = true;
+			clearInterval(timer);
+			disconnect();
+		};
+
+		instance.configure();
+	};
+
+</script>
+
+<readme>
+The component reads and writes data of PLCs, energy meters, inverters and other devices with Modbus TCP.
+
+### Reading
+
+__Operations__: __Holding registers__ (function 3), __Input registers__ (4), __Coils__ (1), __Discrete inputs__ (2).
+
+With an __Interval__ the component reads by itself (e.g. every 5 seconds). A message reads once with the settings, or with its own: `{ operation: 'holding', address: 100, count: 2, type: 'float32', unit: 1 }`.
+
+```js
+{ operation: 'holding', unit: 1, address: 100, type: 'float32', values: [230.4, 229.8], value: 230.4 }
+```
+
+__Count__ is the number of values, not of registers: two `float32` values read four registers.
+
+__Types__ for registers: `uint16`, `int16`, `uint32`, `int32`, `float32`, `float64`. __Word order__ __Little__ swaps the 16-bit words of 32/64-bit values, as many devices store them (look for "word swap" or "CDAB" in the manual of the device).
+
+### Writing
+
+`{ operation: 'writeregister', address: 10, value: 1500 }`, `{ operation: 'writeregister', address: 10, value: [1, 2, 3] }`, `{ operation: 'writecoil', address: 3, value: true }`. A number or a boolean as the message is written with the operation and address from the settings.
+
+Output: `{ operation, unit, address, written: Number }`
+
+__Error__: `{ error, operation, address }`, e.g. `Modbus exception 2: illegal data address` or `Timeout`.
+
+Addresses start at 0: register 40001 in many manuals is address 0 of the holding registers. The connection stays open and reconnects when needed.
+</readme>
+
+<settings>
+	<div class="padding">
+		<div class="row">
+			<div class="col-md-6 m">
+				<ui-component name="input" path="?.host" config="required:1;monospace:1;placeholder:192.168.1.50">Host</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.port" config="type:number;format:">Port</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.unit" config="type:number;format:">Unit ID</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.timeout" config="type:number;format:;ricon:!ms">Timeout</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.operation" config="type:select;required:1;dirsource:holding|Holding registers,input|Input registers,coils|Coils,discrete|Discrete inputs,writeregister|Write registers,writecoil|Write coils">Operation</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.address" config="type:number;format:">Address</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.count" config="type:number;format:">Count</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.type" config="type:select;dirsource:uint16|uint16,int16|int16,uint32|uint32,int32|int32,float32|float32,float64|float64">Type</ui-component>
+			</div>
+			<div class="col-md-2 m">
+				<ui-component name="input" path="?.wordorder" config="type:select;dirsource:big|Big,little|Little">Word order</ui-component>
+			</div>
+		</div>
+		<div class="row">
+			<div class="col-md-4 m">
+				<ui-component name="input" path="?.interval" config="type:number;ricon:!s">Interval</ui-component>
+			</div>
+		</div>
+	</div>
+</settings>
+
+<style>
+	.CLASS footer { padding: 10px; font-size: 12px; }
+	.CLASS footer b { float: right; }
+</style>
+
+<body>
+	<header>
+		<button class="button exec" data-exec="FUNC.trigger">Read</button>
+		<i class="ICON"></i>NAME
+	</header>
+	<footer>
+		<ui-bind path="STATUS" config="template;show" class="block">
+			<script type="text/html">
+				<div>{{ if value.online }}<span class="green">ONLINE</span>{{ else }}<span class="red">OFFLINE</span>{{ fi }}</div>
+				<div><b>{{ value.reads | format(0) }}</b>Reads</div>
+				<div><b>{{ value.writes | format(0) }}</b>Writes</div>
+				{{ if value.error }}<div class="red">{{ value.error }}</div>{{ fi }}
+			</script>
+		</ui-bind>
+	</footer>
+</body>
